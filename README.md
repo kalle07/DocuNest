@@ -2,7 +2,7 @@
 ### Your documents. Your knowledge. Your AI.
 
 ModelChat is a personal AI workspace that combines local language models with your own document library. Chat with AI, organize your documents, and find information across your collected knowledge.
-<br>
+<br><br>
 <img width="1878" height="1246" alt="grafik" src="https://github.com/user-attachments/assets/d0c82293-a959-443e-8d65-6c4cf678fb06" />
 <br>
 

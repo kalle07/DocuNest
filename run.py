@@ -1,0 +1,74 @@
+"""Start the local FastAPI chat server and open its browser interface."""
+
+from __future__ import annotations
+
+import argparse
+import threading
+import time
+import webbrowser
+from urllib.error import URLError
+from urllib.request import urlopen
+
+from backend.local_import_helper import helper_state_root, write_import_helper_base_url
+
+import uvicorn
+
+
+HOST = "127.0.0.1"
+PORT = 7777
+URL = f"http://{HOST}:{PORT}"
+BROWSER_STARTUP_TIMEOUT_SECONDS = 10.0
+
+
+def open_browser_when_server_is_ready(url: str) -> None:
+    """Wait for the HTTP app to respond before opening the browser tab."""
+    deadline = time.monotonic() + BROWSER_STARTUP_TIMEOUT_SECONDS
+    while time.monotonic() < deadline:
+        try:
+            with urlopen(url, timeout=1.0):
+                webbrowser.open(url)
+                return
+        except (URLError, TimeoutError, OSError):
+            time.sleep(0.25)
+
+    print(
+        "The browser was not opened automatically because the local server "
+        f"did not respond within {BROWSER_STARTUP_TIMEOUT_SECONDS:.0f} seconds."
+    )
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Run the local GGUF browser chat.")
+    parser.add_argument("--host", default=HOST, help="Bind address (default: 127.0.0.1)")
+    parser.add_argument("--port", type=int, default=PORT, help="Port (default: 5000)")
+    parser.add_argument("--no-browser", action="store_true", help="Do not open a browser automatically")
+    args = parser.parse_args()
+
+    url = f"http://{args.host}:{args.port}"
+    helper_url = f"http://127.0.0.1:{args.port}"
+    write_import_helper_base_url(helper_state_root(), helper_url)
+    print(f"Starting local GGUF chat at {url}")
+    print(f"File-manager helper URL: {helper_url}")
+    print("Press CTRL+C to stop the server and unload the model.")
+
+    if not args.no_browser:
+        threading.Thread(
+            target=open_browser_when_server_is_ready,
+            args=(url,),
+            name="browser-launcher",
+            daemon=True,
+        ).start()
+
+    uvicorn.run(
+        "backend.server:app",
+        host=args.host,
+        port=args.port,
+        reload=False,
+        workers=1,
+        log_level="info",
+        access_log=False,
+    )
+
+
+if __name__ == "__main__":
+    main()

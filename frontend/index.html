@@ -1,0 +1,655 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <title>Local GGUF Chat</title>
+  <link rel="stylesheet" href="/static/style.css?v=58">
+
+  <script>
+    window.MathJax = {
+      tex: {
+        inlineMath: [['\\(', '\\)'], ['$', '$']],
+        displayMath: [['\\[', '\\]'], ['$$', '$$']],
+        processEscapes: true,
+        packages: {'[+]': ['ams']}
+      },
+      options: {
+        skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code']
+      },
+      startup: {typeset: false}
+    };
+  </script>
+  <script defer src="https://cdn.jsdelivr.net/npm/marked@15.0.7/marked.min.js"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/dompurify@3.2.4/dist/purify.min.js"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/mathjax@3.2.2/es5/tex-chtml.js"></script>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/highlight.js@11.11.1/styles/github-dark.min.css">
+  <script defer src="https://cdn.jsdelivr.net/npm/highlight.js@11.11.1/lib/highlight.min.js"></script>
+  <!-- Ordered classic-script feature modules share the legacy app scope; bootstrap loads last. -->
+  <script defer src="/static/js/app-operations.js?v=3"></script>
+  <script defer src="/static/js/app-state.js?v=5"></script>
+  <script defer src="/static/js/app-markdown.js?v=1"></script>
+  <script defer src="/static/js/app-messages.js?v=1"></script>
+  <script defer src="/static/js/app-library.js?v=1"></script>
+  <script defer src="/static/js/app-chat.js?v=1"></script>
+  <script defer src="/static/js/app-knowledge-tree.js?v=6"></script>
+  <script defer src="/static/js/app-knowledge-ingestion.js?v=8"></script>
+  <script defer src="/static/js/app-knowledge-registry.js?v=3"></script>
+  <script defer src="/static/js/app-knowledge-events.js?v=3"></script>
+  <script defer src="/static/js/app-model.js?v=1"></script>
+  <script defer src="/static/js/app-bootstrap.js?v=2"></script>
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark">GG</div>
+        <div class="brand-details">
+          <div>
+            <div class="brand-title">Local GGUF Chat</div>
+            <div id="model-status" class="brand-subtitle">Connecting to local server…</div>
+          </div>
+          <div class="model-actions">
+            <button id="open-model" class="secondary-button model-button" type="button" title="Choose a local GGUF file and inspect its metadata before loading">
+              Open GGUF…
+            </button>
+            <button id="toggle-settings" class="secondary-button model-button" type="button"
+              title="Show or hide model setup" aria-expanded="false" hidden>Model setup</button>
+            <button id="unload-model" class="secondary-button model-button" type="button" title="Unload the model but keep the conversation history">
+              Unload model
+            </button>
+          </div>
+        </div>
+      </div>
+      <div class="toolbar">
+        <label class="think-control" title="Apply native reasoning_budget to every generation request">
+          <span>Thinking</span>
+          <button id="think-toggle" class="toggle" type="button" aria-pressed="false">
+            <span class="toggle-knob"></span>
+            <span id="think-label">OFF</span>
+          </button>
+        </label>
+      </div>
+    </header>
+
+  <dialog id="knowledge-dialog" class="knowledge-dialog">
+    <div class="knowledge-modal">
+      <header class="knowledge-modal-header">
+        <div>
+          <div class="settings-eyebrow">LOCAL DOCUMENT RETRIEVAL</div>
+          <h2>Knowledge libraries</h2>
+          <p>Convert PDF files, index TXT content once, and organize document references without re-embedding.</p>
+        </div>
+        <button id="close-knowledge" class="icon-button" type="button" aria-label="Close knowledge manager">×</button>
+      </header>
+      <div class="knowledge-modal-body">
+        <section class="knowledge-controls">
+          <div class="knowledge-model-grid">
+            <div class="knowledge-card knowledge-model-card">
+              <div class="knowledge-model-heading-row">
+                <h3>Embedding model</h3>
+                <div class="knowledge-model-actions">
+                  <button id="browse-embedder" class="secondary-button" type="button">Browse</button>
+                  <button id="load-embedder" class="secondary-button" type="button">LOAD-GPU</button>
+                  <button id="load-embedder-cpu" class="secondary-button" type="button">Load-CPU</button>
+                  <button id="unload-embedder" class="secondary-button" type="button">Unload</button>
+                  <button id="stop-knowledge-embedder-operation" class="danger-button" type="button" hidden>STOP</button>
+                </div>
+              </div>
+              <input id="knowledge-embedder-path" class="knowledge-model-path" value="models/embedder/bge-m3.F16.gguf" autocomplete="off" aria-label="Embedding GGUF path">
+              <div class="knowledge-embedder-registry-row">
+                <label class="setting-field" title="Select a registered embedder to immediately load and activate its profile and synchronize the Target library. Use Browse and Register GGUF to add another model.">Registered embedder<select id="knowledge-embedder-select" aria-label="Registered embedding model"><option value="">Select or register a GGUF</option></select></label>
+                <button id="register-embedder" class="secondary-button" type="button">Register GGUF</button>
+                <button id="unregister-embedder" class="danger-button" type="button" title="Permanently remove this embedder registration and its complete Knowledge database" disabled>Unregister DB</button>
+              </div>
+              <div id="knowledge-embedder-details" class="knowledge-embedder-details" aria-live="polite">No embedder registered.</div>
+              <div id="knowledge-embedder-status" class="setting-note knowledge-model-status">Not loaded</div>
+              <div class="knowledge-embedder-options" role="group" aria-label="Embedding retrieval settings">
+                <label class="setting-field" title="Maximum snippets retained independently for each search query. Three generated questions can return up to 3 × this number before deduplication.">Final Snippets per query<select id="chat-result-count"><option value="3">3</option><option value="5">5</option><option value="6" selected>6</option><option value="8">8</option><option value="10">10</option></select></label>
+                <label class="setting-field" title="Maximum vector-search candidates reranked independently for each search query.">Max Rated Snippets per query<select id="chat-candidate-count"><option value="3">3</option><option value="5">5</option><option value="6">6</option><option value="8">8</option><option value="10">10</option><option value="15">15</option><option value="20">20</option><option value="30" selected>30</option><option value="40">40</option><option value="50">50</option><option value="75">75</option><option value="100">100</option></select></label>
+              </div>
+            </div>
+            <div class="knowledge-card knowledge-model-card">
+              <div class="knowledge-model-heading-row">
+                <h3>Optional reranker</h3>
+                <div class="knowledge-model-actions">
+                  <button id="browse-reranker" class="secondary-button" type="button">Browse</button>
+                  <button id="load-reranker" class="secondary-button" type="button">LOAD-GPU</button>
+                  <button id="load-reranker-cpu" class="secondary-button" type="button">Load-CPU</button>
+                  <button id="unload-reranker" class="secondary-button" type="button">Unload</button>
+                  <button id="stop-knowledge-reranker-operation" class="danger-button" type="button" hidden>STOP</button>
+                </div>
+              </div>
+              <input id="knowledge-reranker-path" class="knowledge-model-path" value="models/embedder/bge-reranker-v2-m3-FP16.gguf" autocomplete="off" aria-label="BGE reranker GGUF path">
+              <div id="knowledge-reranker-status" class="setting-note knowledge-model-status">Not loaded</div>
+              <div class="knowledge-reranker-options">
+                <label class="setting-check"><input id="chat-use-reranker" type="checkbox" checked> Use reranker when loaded</label>
+              </div>
+            </div>
+          </div>
+          <div class="knowledge-card knowledge-import-card">
+            <h3>Selected files</h3>
+            <p class="knowledge-import-help">Add PDFs, TXT files or folders. You can also drag PDF/TXT files directly into the table. Dropped files are copied into ModelChat's imports folder; originals stay untouched.</p>
+            <div class="knowledge-target-grid">
+              <label class="setting-field" title="Selecting a target library activates its assigned embedder and prepares it for parsing/embedding.">Target library<select id="ingest-library"></select></label>
+              <label class="setting-field">Target topic<select id="ingest-topic"><option value="">Library root (unassigned)</option></select></label>
+            </div>
+            <div class="knowledge-button-row knowledge-queue-toolbar">
+              <button id="browse-knowledge-files" class="secondary-button" type="button">Add PDF/TXT files</button>
+              <button id="browse-knowledge-folder" class="secondary-button" type="button">Add folder</button>
+              <button id="remove-knowledge-selected" class="secondary-button" type="button" disabled>Remove selected</button>
+              <button id="clear-knowledge-queue" class="secondary-button" type="button" disabled>Remove all</button>
+            </div>
+            <div class="knowledge-queue-summary" id="knowledge-queue-summary">No files selected.</div>
+            <div class="knowledge-queue-wrap" id="knowledge-file-drop-zone" role="region" aria-label="PDF and TXT file drop area">
+              <table class="knowledge-queue-table">
+                <thead><tr><th class="queue-check-col"></th><th>File</th><th>Pages</th><th>Progress</th><th>Status</th><th>Wordcount</th><th>Images</th><th>Drawings</th><th>Formulas</th><th></th></tr></thead>
+                <tbody id="knowledge-file-queue"><tr><td colspan="10" class="queue-empty">No files selected.</td></tr></tbody>
+              </table>
+            </div>
+            <div class="knowledge-embedding-settings">
+              <label class="setting-field">Chunk size (characters)<input id="knowledge-chunk-size" type="number" min="1" max="10000" step="1" value="1500"></label>
+              <label class="setting-field">Overlap (characters)<input id="knowledge-chunk-overlap" type="number" min="0" max="9999" step="1" value="150"></label>
+            </div>
+            <div class="knowledge-mode-actions">
+              <button id="run-parse-embed" class="load-model-button" type="button" disabled>PARSE AND EMBED</button>
+              <button id="run-parse" class="secondary-button" type="button" disabled>PARSE</button>
+              <button id="run-embed" class="secondary-button" type="button" disabled>EMBED</button>
+              <button id="stop-knowledge-job" class="danger-button" type="button" hidden>STOP</button>
+            </div>
+            <div class="setting-note">Parse: reparse selected PDFs into TXT only. Embed: re-embed selected prepared TXT (PDFs use their existing TXT sidecar). Parse and embed: always reparse selected PDFs, reread selected TXT files, and re-embed every selected file, even when it was indexed before.</div>
+            <details class="knowledge-parser-settings">
+              <summary>PDF parser settings</summary>
+              <div class="parser-settings-layout">
+                <section class="parser-settings-group">
+                  <h4>Text processing</h4>
+                  <div class="parser-settings-checks">
+                    <label class="setting-check" title="Remove line-break hyphenation when a word continues on the next line. Disabled automatically when Preserve layout is enabled."><input id="pdf-hyphen-fix" type="checkbox" checked> Fix hyphenated words</label>
+                    <label class="setting-check" title="Keep more of the PDF's original line breaks and layout instead of joining text into flowing paragraphs. This takes priority over hyphen fixing."><input id="pdf-preserve-layout" type="checkbox"> Preserve layout</label>
+                    <label class="setting-check" title="Detect and ignore repeated page-margin content such as running headers and footers where the margin check identifies it."><input id="pdf-margin-check" type="checkbox" checked> Enable margin check</label>
+                    <label class="setting-check" title="Add available PDF document metadata, such as title and author, to the extracted text output."><input id="pdf-include-metadata" type="checkbox" checked> Include metadata</label>
+                  </div>
+                </section>
+                <section class="parser-settings-group">
+                  <h4>Table detection</h4>
+                  <div class="parser-settings-checks">
+                    <label class="setting-check" title="Detect tables using visible ruling lines and cell borders."><input id="pdf-tables-lines" type="checkbox" checked> Tables with lines</label>
+                    <label class="setting-check" title="Detect tables from text alignment and spacing when visible cell borders are absent."><input id="pdf-tables-no-lines" type="checkbox"> Tables without lines</label>
+                  </div>
+                  <p class="setting-note">Methods are independent; enabling both runs both detectors.</p>
+                </section>
+                <section class="parser-settings-group">
+                  <h4>Media extraction</h4>
+                  <div class="parser-settings-checks">
+                    <label class="setting-check" title="Extract qualifying embedded/raster images and write image files referenced by the parsed text."><input id="pdf-save-images" type="checkbox"> Save images</label>
+                    <label class="setting-check" title="Extract qualifying vector drawings/diagrams and save them as separate media files."><input id="pdf-save-drawings" type="checkbox"> Save drawings</label>
+                    <label class="setting-check" title="Run formula extraction and include recognized mathematical expressions in the parsed text."><input id="pdf-save-formulas" type="checkbox"> Save formulas</label>
+                  </div>
+                </section>
+                <section class="parser-settings-group">
+                  <h4>Limits &amp; performance</h4>
+                  <div class="parser-settings-numbers">
+                    <label class="setting-field" title="Minimum pixel dimension for an image or drawing to be considered for extraction. Smaller items are skipped.">Media min size (px)<input id="pdf-min-size" type="number" min="10" max="5000" value="100"></label>
+                    <label class="setting-field" title="Maximum number of image/drawing items to extract from one PDF page.">Max media/page<input id="pdf-max-items" type="number" min="1" max="100" value="10"></label>
+                    <label class="setting-field" title="Number of parser worker processes. Zero selects the automatic limit based on available CPU cores and memory.">Parser cores (0 = max)<input id="pdf-parser-cores" type="number" min="0" max="64" value="0"></label>
+                  </div>
+                </section>
+              </div>
+            </details>
+            <div id="knowledge-pdf-progress-label" class="knowledge-progress-label" hidden>PDF parsing</div>
+            <progress id="knowledge-job-progress" class="knowledge-job-progress" max="100" value="0" aria-labelledby="knowledge-pdf-progress-label" hidden></progress>
+            <div id="knowledge-embedding-progress-label" class="knowledge-progress-label" hidden>Embedding</div>
+            <progress id="knowledge-embedding-progress" class="knowledge-job-progress knowledge-embedding-progress" max="100" value="0" aria-labelledby="knowledge-embedding-progress-label" hidden></progress>
+          </div>
+          <div class="knowledge-storage-note">
+            <strong id="knowledge-index-stats">0 documents · 0 chunks</strong>
+            <span id="knowledge-storage-path">Metadata: data/knowledge/metadata.sqlite</span>
+            <span>Original PDFs/TXT files are not moved or modified by topic operations. Scanned PDFs require OCR before indexing.</span>
+          </div>
+          <div class="knowledge-card knowledge-maintenance-card">
+            <h3>Storage maintenance</h3>
+            <p class="knowledge-import-help">Normal SQLite and LanceDB housekeeping happens automatically. Use these actions only when you need to clean up or optimize stored data.</p>
+            <div class="knowledge-maintenance-actions">
+              <div class="knowledge-maintenance-action">
+                <button id="knowledge-garbage-collect" class="secondary-button" type="button">Garbage collection</button>
+                <p class="setting-note">Finds orphaned database records, vectors and conversation files, then offers to remove them. Original PDF/TXT files are never deleted; a preview is shown before anything is removed.</p>
+              </div>
+              <div class="knowledge-maintenance-action">
+                <button id="knowledge-vector-maintenance" class="secondary-button" type="button">Optimize storage</button>
+                <p class="setting-note">Compacts LanceDB fragments, removes old retained versions and creates or updates the ANN search index when needed. It does not re-embed documents.</p>
+              </div>
+            </div>
+            <div id="knowledge-maintenance-status" class="setting-note" role="status" aria-live="polite"></div>
+          </div>
+          <div class="knowledge-card knowledge-log-card">
+            <div class="knowledge-activity-heading">
+              <h3>Activity log</h3>
+              <button id="knowledge-activity-clear" class="secondary-button" type="button">Clear log</button>
+            </div>
+            <p class="setting-note knowledge-activity-note">Warnings and errors only. Routine progress and successful operations remain in the status/progress area above.</p>
+            <div id="knowledge-job-status" class="knowledge-log-status" role="status" aria-live="polite"></div>
+            <div id="knowledge-log-viewport" class="knowledge-log-viewport" tabindex="0" aria-label="Knowledge activity log">
+              <div id="knowledge-job-details" class="knowledge-job-details" aria-live="polite"></div>
+              <div id="knowledge-activity-events" class="knowledge-activity-events" role="log" aria-label="Knowledge pipeline events" aria-live="off"></div>
+            </div>
+          </div>
+        </section>
+        <section class="knowledge-library-section">
+          <div class="knowledge-library-toolbar">
+            <div class="settings-eyebrow">LIBRARY MANAGEMENT</div>
+            <div class="knowledge-manager-toolbar-row knowledge-manager-library-row">
+              <label class="setting-field knowledge-scope-field knowledge-manager-select-field">Library
+                <select id="knowledge-manage-library-select" aria-label="Library to manage" title="All libraries remain available here. Choosing one changes only the edit/move scope, not the active chat or parser profile."></select>
+              </label>
+              <div class="knowledge-button-row knowledge-library-actions" aria-label="Library actions">
+                <button id="create-knowledge-library" class="secondary-button" type="button">+ New library wizard</button>
+                <button id="rename-knowledge-library" class="secondary-button" type="button">Rename library</button>
+                <button id="delete-knowledge-library" class="secondary-button" type="button">Delete library</button>
+                <button id="clear-knowledge-library" class="secondary-button" type="button">Clear library</button>
+              </div>
+            </div>
+            <div class="knowledge-manager-toolbar-row knowledge-manager-topic-row">
+              <label class="setting-field knowledge-scope-field knowledge-manager-select-field">Topic scope / parent
+                <select id="knowledge-manage-topic-select" aria-label="Topic scope and parent target">
+                  <option value="">All topics in this library</option>
+                </select>
+              </label>
+              <div class="knowledge-button-row knowledge-topic-actions" aria-label="Topic actions">
+                <button id="create-knowledge-topic" class="secondary-button" type="button">+ Topic</button>
+                <button id="rename-knowledge-topic" class="secondary-button" type="button" disabled>Rename topic</button>
+                <button id="delete-knowledge-topic" class="secondary-button" type="button" disabled>Delete topic</button>
+              </div>
+            </div>
+          </div>
+          <div class="knowledge-tree-help">Sidebar and Library Management use the same library tree, selection rules and filter. The filter searches topic names, file names and embedding-profile details. Select all / Clear all applies to the whole library; Select filtered / Clear filtered applies only to matching entries. Topic checkboxes show checked, unchecked or mixed state across every descendant, including collapsed contents and empty subtopics. In Library Management, checked topics are also the targets for bulk deletion. In Library Management, choosing a topic in the Topic selector or clicking its row scopes the tree to that topic and its subtopics. A file copied into other topics appears only when those topics are selected; this lets you select files by topic membership. The selected topic is also the parent for creating subtopics. Drop on a topic's center to nest inside; use its top/bottom edge to insert before/after. Ctrl/⌘ + drop copies references. Full file paths stay internal; the library shows file names.</div>
+          <div id="knowledge-manager-tree" class="knowledge-tree knowledge-manager-tree" role="tree" aria-label="Knowledge library topics and files">
+            <div class="chat-tree-loading">Loading library files…</div>
+          </div>
+        </section>
+      </div>
+    </div>
+  </dialog>
+
+  <dialog id="knowledge-duplicate-import-dialog" class="knowledge-duplicate-import-dialog" aria-label="Duplicate source import decisions"></dialog>
+
+  <dialog id="knowledge-library-wizard" class="knowledge-library-wizard" aria-labelledby="knowledge-library-wizard-title">
+    <form id="knowledge-library-wizard-form" class="knowledge-library-wizard-form">
+      <header class="knowledge-modal-header knowledge-library-wizard-header">
+        <div>
+          <div class="settings-eyebrow">MULTI-EMBEDDER LIBRARY</div>
+          <h2 id="knowledge-library-wizard-title">Create library</h2>
+          <p>Choose an embedder, then selectively copy themes and files from another library or start with new content. All selected files are embedded again using the target embedder.</p>
+        </div>
+        <button id="close-knowledge-library-wizard" class="icon-button" type="button" aria-label="Close library wizard">×</button>
+      </header>
+      <div class="knowledge-library-wizard-body">
+        <div class="knowledge-library-wizard-fields">
+          <label class="setting-field">New library name<input id="knowledge-wizard-name" type="text" maxlength="100" placeholder="Library name" required></label>
+          <label class="setting-field">Target embedder<select id="knowledge-wizard-embedder" required><option value="">Select registered embedder</option></select></label>
+          <label class="setting-field">Copy from library (optional)<select id="knowledge-wizard-source"><option value="">Start empty</option></select></label>
+        </div>
+        <section class="knowledge-wizard-source-section">
+          <div class="knowledge-wizard-section-heading">
+            <div><h3>Themes and files</h3><p>Select a theme to copy its descendants, or select individual files.</p></div>
+            <button id="knowledge-wizard-refresh-source" class="secondary-button" type="button">Refresh</button>
+          </div>
+          <div id="knowledge-wizard-source-tree" class="knowledge-wizard-source-tree"><div class="setting-note">Select a source library to browse its themes and files.</div></div>
+        </section>
+        <label class="setting-field knowledge-wizard-new-themes">New themes (one per line)<textarea id="knowledge-wizard-new-themes" rows="3" placeholder="Research notes&#10;Reference material"></textarea></label>
+        <section class="knowledge-wizard-new-files-section">
+          <div class="knowledge-wizard-section-heading">
+            <div><h3>New files</h3><p>PDF/TXT files are copied into the application's imports folder before embedding.</p></div>
+            <div class="knowledge-button-row"><button id="knowledge-wizard-add-files" class="secondary-button" type="button">Add files</button><button id="knowledge-wizard-add-folder" class="secondary-button" type="button">Add folder</button></div>
+          </div>
+          <div id="knowledge-wizard-new-files" class="knowledge-wizard-new-files"><span class="setting-note">No new files selected.</span></div>
+        </section>
+        <div id="knowledge-wizard-status" class="setting-note" role="status" aria-live="polite"></div>
+      </div>
+      <footer class="knowledge-library-wizard-actions">
+        <button id="cancel-knowledge-library-wizard" class="secondary-button" type="button">Cancel</button>
+        <button id="submit-knowledge-library-wizard" class="query-review-submit" type="submit">Create library</button>
+      </footer>
+    </form>
+  </dialog>
+
+  <dialog id="sources-dialog" class="sources-dialog">
+    <div class="sources-modal">
+      <header class="knowledge-modal-header">
+        <div><div class="settings-eyebrow">RETRIEVED DOCUMENT PASSAGES</div><h2>Sources used for this answer</h2></div>
+        <button id="close-sources" class="icon-button" type="button" aria-label="Close sources">×</button>
+      </header>
+      <div class="sources-toolbar">
+        <span class="sources-toolbar-note">Copy the retrieved passages for reference or reuse.</span>
+        <button id="copy-all-sources" class="secondary-button sources-copy-all" type="button" aria-label="Copy all retrieved sources">
+          <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="9" y="9" width="11" height="11" rx="2"></rect><path d="M15 5V4a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h1"></path></svg>
+          Copy all sources
+        </button>
+      </div>
+      <div id="sources-reranker-status" class="sources-reranker-status" hidden></div>
+      <div id="sources-content" class="sources-content"></div>
+    </div>
+  </dialog>
+
+  <dialog id="name-dialog" class="name-dialog" aria-labelledby="name-dialog-title">
+    <form id="name-dialog-form" class="name-dialog-modal">
+      <header class="knowledge-modal-header">
+        <div>
+          <div class="settings-eyebrow">NAME</div>
+          <h2 id="name-dialog-title">Name</h2>
+        </div>
+        <button id="name-dialog-close" class="icon-button" type="button" aria-label="Close">×</button>
+      </header>
+      <label class="name-dialog-field" for="name-dialog-input">
+        <span id="name-dialog-label-text">Name</span>
+        <input id="name-dialog-input" type="text" maxlength="120" autocomplete="off" required>
+      </label>
+      <div id="name-dialog-error" class="name-dialog-error" role="status" aria-live="polite"></div>
+      <footer class="name-dialog-actions">
+        <button id="name-dialog-cancel" class="secondary-button" type="button">Cancel</button>
+        <button class="query-review-submit" type="submit">Save</button>
+      </footer>
+    </form>
+  </dialog>
+
+  <dialog id="query-review-dialog" class="query-review-dialog">
+    <div class="query-review-modal">
+      <header class="knowledge-modal-header">
+        <div>
+          <div class="settings-eyebrow">KNOWLEDGE SEARCH</div>
+          <h2>Review search questions</h2>
+          <p>Each question is embedded and searched in order, then its candidates are reranked separately. The ranked results are merged and deduplicated; only the final Top-K passages are sent to the chat model.</p>
+        </div>
+      </header>
+      <label class="query-review-request-wrap" for="query-review-request">
+        Original request
+        <textarea id="query-review-request" rows="3" maxlength="100000"
+          placeholder="Enter the request to search for in your selected knowledge library…"></textarea>
+      </label>
+      <div id="query-review-original" class="query-review-original" hidden></div>
+      <div id="query-review-list" class="query-review-list"></div>
+      <div id="query-review-status" class="setting-note" role="status" aria-live="polite"></div>
+      <footer class="query-review-actions">
+        <button id="query-review-cancel" class="secondary-button" type="button">Cancel</button>
+        <button id="query-review-stop" class="stop-button query-review-stop" type="button" hidden>■ Stop</button>
+        <button id="query-review-retry" class="secondary-button" type="button">Generate 3 questions</button>
+        <button id="query-review-submit" class="query-review-submit" type="button" disabled>Search and send</button>
+      </footer>
+    </div>
+  </dialog>
+
+
+    <div class="workspace">
+
+
+      <aside id="chat-library-panel" class="chat-library-panel" aria-label="Chats and knowledge">
+        <section class="chat-history-pane" data-drop-folder-id="" aria-label="Chat history">
+          <div class="chat-library-header">
+            <div>
+              <div class="settings-eyebrow">CONVERSATIONS</div>
+              <h2>Chats</h2>
+            </div>
+          </div>
+          <div class="chat-library-actions">
+            <button id="new-chat" class="new-chat-button" type="button">
+              <span aria-hidden="true">＋</span> New chat
+            </button>
+            <button id="new-topic" class="new-topic-button" type="button">
+              <span aria-hidden="true">▤</span> New topic
+            </button>
+          </div>
+          <div id="chat-tree" class="chat-tree" role="tree" aria-label="Chats and topics" data-drop-folder-id="">
+            <div class="chat-tree-loading">Loading conversations…</div>
+          </div>
+        </section>
+
+        <section class="chat-knowledge-pane" data-ignore-chat-drop="true" aria-label="Knowledge library selection">
+          <div class="sidebar-knowledge-header">
+            <button id="open-knowledge" class="secondary-button sidebar-knowledge-open" type="button" title="Open knowledge models, PDF/TXT importer and library management">
+              Knowledge
+            </button>
+            <label class="setting-check sidebar-knowledge-toggle" title="Include selected library documents in this chat">
+              <input id="chat-use-knowledge" type="checkbox"> On
+            </label>
+          </div>
+          <label class="setting-field knowledge-scope-field sidebar-library-picker">
+            Library
+            <select id="knowledge-library-select" aria-label="Knowledge library for this chat"></select>
+          </label>
+          <div id="knowledge-tree" class="knowledge-tree sidebar-knowledge-tree" role="tree" aria-label="Knowledge topics and documents">
+            <div class="chat-tree-loading">Loading knowledge libraries…</div>
+          </div>
+        </section>
+      </aside>
+
+      <div class="chat-column">
+        <main id="chat" class="chat-area" aria-live="polite">
+          <section id="welcome" class="welcome-card">
+            <div class="welcome-icon">✳</div>
+            <h1>What would you like to explore?</h1>
+            <p>Responses support Markdown, code highlighting, tables and fully typeset LaTeX mathematics.</p>
+            <div class="suggestions">
+              <button class="suggestion" type="button" data-prompt="Explain the relationship between pi and a circle, with a formula.">Explain a mathematical concept</button>
+              <button class="suggestion" type="button" data-prompt="Show me a Python example with a code block and explain it.">Write and explain code</button>
+              <button class="suggestion" type="button" data-prompt="Compare three approaches in a Markdown table.">Create a comparison table</button>
+            </div>
+          </section>
+          <div id="messages" class="messages"></div>
+        </main>
+
+        <footer class="composer-wrap">
+          <form id="chat-form" class="composer">
+            <textarea id="message-input" rows="1" placeholder="Message your local model… (Enter to send, Shift+Enter for a new line)" autocomplete="off"></textarea>
+            <button id="send-button" class="send-button" type="submit" aria-label="Send message">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h13M13 6l6 6-6 6"/></svg>
+            </button>
+            <button id="stop-button" class="stop-button" type="button" aria-label="Stop generation" hidden>
+              <span aria-hidden="true">■</span> Stop
+            </button>
+          </form>
+          <div class="composer-options">
+            <label class="query-expansion-option" title="Use the loaded chat model to propose three editable semantic-search questions before retrieving documents">
+              <input id="query-expansion-toggle" type="checkbox">
+              Generate 3 search questions first
+            </label>
+            <span id="query-expansion-hint" class="composer-option-hint">Requires Knowledge ON, selected indexed documents, and the selected library’s embedder loaded</span>
+          </div>
+          <div class="composer-foot">
+            <span id="runtime-status" role="status" aria-live="polite"></span>
+            <div class="token-stats" aria-label="Generation and context statistics">
+              <span id="speed-stat">Speed: — tok/s</span>
+              <span id="used-stat" title="Includes the system prompt, all user messages, prior assistant messages, and the current response">Used: 0 / — tokens (—% left)</span>
+            </div>
+          </div>
+        </footer>
+        <section id="app-log-panel" class="app-log-panel" aria-label="Warnings and errors">
+          <div class="app-log-header">
+            <span class="app-log-title">Warnings &amp; errors</span>
+            <span class="app-log-hint">Most recent 5 · retained in this browser</span>
+            <button id="app-log-clear" class="secondary-button app-log-clear" type="button">Clear</button>
+          </div>
+          <div id="app-log-viewport" class="app-log-viewport" tabindex="0"
+            role="log" aria-label="Warnings and errors, maximum five lines" aria-live="off">
+            <div id="app-log-lines" class="app-log-lines"></div>
+          </div>
+        </section>
+      </div>
+      <aside id="model-settings" class="settings-panel" hidden aria-label="Model setup">
+        <div class="settings-panel-header">
+          <div>
+            <div class="settings-eyebrow">PRE-LOAD INSPECTION</div>
+            <h2>Model setup</h2>
+          </div>
+          <button id="close-settings" class="icon-button" type="button" aria-label="Close model setup" title="Close panel">×</button>
+        </div>
+
+        <section class="model-info-card">
+          <div id="setup-model-name" class="setup-model-name">Selected model</div>
+          <div class="setting-field model-system-prompt-field">
+            <div class="system-prompt-label-row">
+              <label for="model-system-prompt">System prompt (current chat session)</label>
+              <button id="reset-system-prompt" class="icon-button system-prompt-reset-button" type="button"
+                aria-label="Restore template system prompt" title="Discard this chat's prompt edit and restore the template prompt">
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor"
+                  stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M3 6h18M8 6V4h8v2m3 0-.8 14H5.8L5 6m4 4v6m6-6v6" />
+                </svg>
+              </button>
+            </div>
+            <textarea id="model-system-prompt" rows="4" maxlength="20000"
+              placeholder="Edit or clear this chat’s prompt. Your edit remains active across Knowledge toggles until another model is loaded."></textarea>
+          </div>
+          <div id="system-prompt-status" class="system-prompt-status" role="status" aria-live="polite">Empty — no template system prompt</div>
+          <div id="setup-model-size" class="setup-model-size"></div>
+
+        </section>
+
+        <section id="setup-file-size-estimate" class="load-analysis-card">
+          <h3>First-load VRAM estimate</h3>
+          <div id="setup-file-size-estimate-text" class="setting-note">Estimate based on the GGUF file size and a 16 GiB planning baseline.</div>
+          <div class="setting-note">Very rough starting estimate only. Actual llama.cpp allocations replace this estimate after the first load.</div>
+        </section>
+
+        <section id="load-analysis-card" class="load-analysis-card" hidden>
+          <h3>Measured llama.cpp allocation</h3>
+          <div id="load-analysis-status" class="load-analysis-status">Waiting for first model load.</div>
+
+          <div id="load-recommendation-reason" class="setting-note"></div>
+          <div class="load-recommended-values-wrap">
+            <div class="load-recommended-values-heading">
+              <div class="load-recommended-values-title">Suggested next settings</div>
+              <button id="copy-recommended-values" class="secondary-button load-recommended-copy" type="button" title="Copy suggested settings" aria-label="Copy suggested settings">Copy</button>
+            </div>
+            <textarea id="load-recommended-values" class="load-recommended-values" readonly spellcheck="false" aria-label="Suggested next settings">No measured recommendation available yet.</textarea>
+          </div>
+        </section>
+
+        <div class="settings-actions compact-settings-actions">
+          <button id="load-selected-model" class="load-model-button" type="button" disabled>LOAD MODEL</button>
+          <button id="apply-suggested-values" class="secondary-button" type="button" disabled>Apply suggestion</button>
+          <button id="cancel-model-selection" class="secondary-button" type="button">Cancel</button>
+        </div>
+
+        <details id="advanced-settings-details" class="advanced-settings-details">
+          <summary>All information and settings</summary>
+          <div class="advanced-settings-content">
+            <section class="advanced-information-group">
+              <h3>GGUF model information</h3>
+          <dl class="model-metadata-grid">
+            <div><dt>Architecture</dt><dd id="setup-architecture">—</dd></div>
+            <div><dt>Parameters</dt><dd id="setup-parameters">—</dd></div>
+            <div><dt>Maximum context (GGUF n_ctx_train)</dt><dd id="setup-training-context">—</dd></div>
+            <div><dt>File type / quantization</dt><dd id="setup-quantization">—</dd></div>
+            <div><dt>MoE experts</dt><dd id="setup-experts">—</dd></div>
+            <div><dt>MTP / Next-N</dt><dd id="setup-mtp-info">—</dd></div>
+            <div><dt>Layer composition</dt><dd id="setup-layer-composition">—</dd></div>
+            <div><dt>SSM / hybrid</dt><dd id="setup-ssm">—</dd></div>
+            <div><dt>Embedding / attention</dt><dd id="setup-attention">—</dd></div>
+            <div><dt>Vocabulary size (not context)</dt><dd id="setup-vocabulary">—</dd></div>
+          </dl>
+          <details class="metadata-details">
+            <summary>Relevant GGUF metadata</summary>
+            <pre id="setup-metadata-json">{}</pre>
+          </details>
+            </section>
+            <section class="advanced-information-group">
+              <h3>Measured llama.cpp allocation details</h3>
+          <dl class="load-analysis-grid">
+              <div><dt>GPU</dt><dd id="load-gpu-name">—</dd></div>
+              <div><dt>Total VRAM</dt><dd id="load-vram-total">—</dd></div>
+              <div><dt>GPU model weights</dt><dd id="load-gpu-weights">—</dd></div>
+              <div><dt>Host expert bytes (explicit log)</dt><dd id="load-host-experts">—</dd></div>
+              <div><dt>CPU-mapped model buffers (RAM)</dt><dd id="load-cpu-mapped">—</dd></div>
+              <div><dt>Combined model buffers (GPU + mapped)</dt><dd id="load-model-buffers-total">—</dd></div>
+              <div><dt>GPU MoE cache</dt><dd id="load-moe-cache">—</dd></div>
+              <div><dt>KV cache</dt><dd id="load-kv-cache">—</dd></div>
+              <div><dt>Effective K / V types</dt><dd id="load-kv-types">—</dd></div>
+              <div><dt>Other GPU buffers</dt><dd id="load-other-buffers">—</dd></div>
+              <div><dt>Estimated GPU requirement</dt><dd id="load-gpu-required">—</dd></div>
+              <div><dt>Headroom after safety margin</dt><dd id="load-gpu-headroom">—</dd></div>
+              <div><dt>Actual / configured context</dt><dd id="load-context">—</dd></div>
+              <div><dt>GPU / physical layers</dt><dd id="load-layers">—</dd></div>
+          </dl>
+            </section>
+            <div class="setup-assumption">
+              Initial planning baseline: <strong>16 GiB VRAM</strong>. This is an editable estimate, not a detected GPU measurement.
+            </div>
+
+        <section class="settings-group">
+          <h3>GPU and context</h3>
+          <label class="setting-field">
+            <span>Available VRAM (GiB)</span>
+            <input id="setting-vram-gib" type="number" min="1" max="128" step="0.5" value="16">
+          </label>
+          <label class="setting-field">
+            <span>Context size (tokens)</span>
+            <input id="setting-n-ctx" type="number" min="256" step="256" value="">
+          </label>
+          <div id="setup-context-warning" class="setting-note" hidden></div>
+          <label class="setting-field">
+            <span>GPU layers (-1 = all)</span>
+            <input id="setting-n-gpu-layers" type="number" min="-1" max="4096" step="1" value="-1">
+          </label>
+        </section>
+
+        <section class="settings-group">
+          <h3>KV cache</h3>
+          <div class="setting-two-columns">
+            <label class="setting-field"><span>K type</span>
+              <select id="setting-type-k">
+                <option>f32</option><option>f16</option><option>bf16</option><option selected>q8_0</option>
+                <option>q5_1</option><option>q5_0</option><option>q4_1</option><option>q4_0</option>
+              </select>
+            </label>
+            <label class="setting-field"><span>V type</span>
+              <select id="setting-type-v">
+                <option>f32</option><option>f16</option><option>bf16</option><option selected>q8_0</option>
+                <option>q5_1</option><option>q5_0</option><option>q4_1</option><option>q4_0</option>
+              </select>
+            </label>
+          </div>
+          <label class="setting-check"><input id="setting-kv-unified" type="checkbox" checked><span>Unified KV cache</span></label>
+          <label class="setting-check"><input id="setting-offload-kqv" type="checkbox" checked><span>Offload KQV</span></label>
+          <label class="setting-check"><input id="setting-flash-attn" type="checkbox" checked><span>Flash attention</span></label>
+        </section>
+
+        <section class="settings-group">
+          <h3>MoE</h3>
+          <div id="moe-detection-note" class="setting-note">MoE information will be read from GGUF metadata.</div>
+          <label class="setting-check"><input id="setting-cpu-moe" type="checkbox"><span>Force all MoE layers onto CPU (CPU_MOE)</span></label>
+          <div id="cpu-moe-mode-note" class="setting-note">Off by default. This force-all switch is independent of N_CPU_MOE and the expert-cache settings.</div>
+          <div id="moe-dependent-settings" class="dependent-settings is-disabled">
+            <label class="setting-field"><span>N_CPU_MOE (partial MoE layers on CPU)</span>
+              <input id="setting-n-cpu-moe" type="number" min="0" max="4096" step="1" value="0" disabled>
+            </label>
+            <label class="setting-field"><span>MoE cache size (GiB)</span>
+              <input id="setting-moe-cache-size" type="number" min="0" max="128" step="0.25" value="0" disabled>
+            </label>
+            <label class="setting-field"><span>MoE cache CPU share (0–1)</span>
+              <input id="setting-moe-cache-share" type="number" min="0" max="1" step="0.05" value="0" disabled>
+            </label>
+          </div>
+        </section>
+
+        <section class="settings-group">
+          <h3>Speculative decoding</h3>
+          <div id="mtp-detection-note" class="setting-note">MTP metadata will be checked before loading.</div>
+          <label class="setting-check feature-toggle"><input id="setting-mtp" type="checkbox"><span>Enable MTP</span></label>
+          <div id="mtp-dependent-settings" class="dependent-settings is-disabled">
+            <label class="setting-field"><span>Draft tokens (draft_n_max)</span>
+              <input id="setting-mtp-n-max" type="number" min="1" max="32" step="1" value="3" disabled>
+            </label>
+            <label class="setting-field"><span>Draft probability minimum</span>
+              <input id="setting-mtp-p-min" type="number" min="0" max="1" step="0.01" value="0" disabled>
+            </label>
+          </div>
+        </section>
+
+          </div>
+        </details>
+      </aside>    </div>
+  </div>
+
+
+</body>
+</html>

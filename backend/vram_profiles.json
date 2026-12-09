@@ -1,0 +1,132 @@
+{
+  "dense_profiles": [
+    {
+      "identity": {
+        "architecture": "lfm3",
+        "block_count": 24,
+        "cpu_moe": false,
+        "enable_speculative_mtp": false,
+        "expert_count": 0,
+        "flash_attn": true,
+        "gpu_name": "nvidia geforce rtx 4060 ti",
+        "kv_unified": true,
+        "lazy_mode": "AUTO",
+        "load_mode": "MMAP_MLOCK",
+        "model_params": "1.73b",
+        "model_path": "c:\\users\\kallemst\\documents\\python\\model_chat_7_all_complete_rag\\models\\llm\\lfm3-1.7b-q8_0.gguf",
+        "moe_cache_size": 0,
+        "mtp_draft_n_max": 0,
+        "mtp_draft_p_min": 0.0,
+        "offload_kqv": true,
+        "total_vram_mib": 16379,
+        "training_context_length": 262144,
+        "type_k": "q8_0",
+        "type_v": "q8_0"
+      },
+      "samples": [
+        {
+          "all_layers_on_gpu": true,
+          "compute_mib": 298.15,
+          "context": 16384,
+          "free_before_mib": 15235.0,
+          "gpu_model_mib": 1752.84,
+          "kv_mib": 187.0,
+          "n_gpu_layers": -1,
+          "other_gpu_mib": 299.23,
+          "output_mib": 0,
+          "physical_layers_loaded": 25,
+          "physical_layers_total": 25,
+          "recurrent_mib": 0.61,
+          "rotation_mib": 0.47,
+          "total_vram_mib": 16379.0
+        }
+      ]
+    },
+    {
+      "identity": {
+        "architecture": "smollm3",
+        "block_count": 36,
+        "cpu_moe": false,
+        "enable_speculative_mtp": false,
+        "expert_count": 0,
+        "flash_attn": true,
+        "gpu_name": "nvidia geforce rtx 4060 ti",
+        "kv_unified": true,
+        "lazy_mode": "AUTO",
+        "load_mode": "MMAP_MLOCK",
+        "model_params": "3.08b",
+        "model_path": "c:\\users\\kallemst\\documents\\python\\model_chat_7_all_complete_rag\\models\\llm\\smollm3-3b-ud-q4_k_xl.gguf",
+        "moe_cache_size": 0,
+        "mtp_draft_n_max": 0,
+        "mtp_draft_p_min": 0.0,
+        "offload_kqv": true,
+        "total_vram_mib": 16384,
+        "training_context_length": 65536,
+        "type_k": "q8_0",
+        "type_v": "q8_0"
+      },
+      "samples": [
+        {
+          "all_layers_on_gpu": true,
+          "compute_mib": 282.58,
+          "context": 16384,
+          "free_before_mib": 13863.0,
+          "gpu_model_mib": 1843.06,
+          "kv_mib": 612.0,
+          "n_gpu_layers": -1,
+          "other_gpu_mib": 285.39,
+          "output_mib": 0,
+          "physical_layers_loaded": 37,
+          "physical_layers_total": 37,
+          "recurrent_mib": 0,
+          "rotation_mib": 2.81,
+          "total_vram_mib": 16384.0
+        }
+      ]
+    },
+    {
+      "identity": {
+        "architecture": "lfm3",
+        "block_count": 24,
+        "cpu_moe": false,
+        "enable_speculative_mtp": false,
+        "expert_count": 0,
+        "flash_attn": true,
+        "gpu_name": "nvidia geforce rtx 4060 ti",
+        "kv_unified": true,
+        "lazy_mode": "AUTO",
+        "load_mode": "MMAP_MLOCK",
+        "model_params": "1.73b",
+        "model_path": "c:\\users\\kallemst\\documents\\python\\model_chat_7_all_complete_rag\\models\\llm\\lfm3-1.7b-q8_0.gguf",
+        "moe_cache_size": 0,
+        "mtp_draft_n_max": 0,
+        "mtp_draft_p_min": 0.0,
+        "offload_kqv": true,
+        "total_vram_mib": 16384,
+        "training_context_length": 262144,
+        "type_k": "q8_0",
+        "type_v": "q8_0"
+      },
+      "samples": [
+        {
+          "all_layers_on_gpu": true,
+          "compute_mib": 298.15,
+          "context": 16384,
+          "free_before_mib": 13913.0,
+          "gpu_model_mib": 1752.84,
+          "kv_mib": 187.0,
+          "n_gpu_layers": -1,
+          "other_gpu_mib": 299.23,
+          "output_mib": 0,
+          "physical_layers_loaded": 25,
+          "physical_layers_total": 25,
+          "recurrent_mib": 0.61,
+          "rotation_mib": 0.47,
+          "total_vram_mib": 16384.0
+        }
+      ]
+    }
+  ],
+  "profiles": [],
+  "version": 1
+}

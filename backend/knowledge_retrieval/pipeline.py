@@ -1,0 +1,342 @@
+"""Single/multi-query retrieval orchestration and service entry points."""
+
+from __future__ import annotations
+
+import re
+import threading
+from pathlib import Path
+from typing import Any
+
+
+class RetrievalPipelineMixin:
+    """Focused retrieval responsibilities for RetrievalPipelineMixin."""
+
+    def retrieve(self, query: str, *, library_id: str, document_ids: list[str],
+                 candidate_count: int = 30, result_count: int = 6, use_reranker: bool = True,
+                 chat_id: str | None = None,
+                 cancel_event: threading.Event | None = None) -> dict[str, Any]:
+        """Backward-compatible single-query retrieval wrapper."""
+        return self.retrieve_multi_query(
+            [query], rerank_query=query, library_id=library_id, document_ids=document_ids,
+            candidate_count=candidate_count, result_count=result_count,
+            use_reranker=use_reranker, chat_id=chat_id, cancel_event=cancel_event,
+        )
+
+
+    def retrieve_multi_query(
+        self, queries: list[str], *, rerank_query: str, library_id: str,
+        document_ids: list[str], candidate_count: int = 30, result_count: int = 6,
+        use_reranker: bool = True, chat_id: str | None = None,
+        cancel_event: threading.Event | None = None,
+    ) -> dict[str, Any]:
+        """Keep the embedder and selected vector DB paired for the full retrieval."""
+        with self.library_switch_lock:
+            return self._retrieve_multi_query_locked(
+                queries, rerank_query=rerank_query, library_id=library_id,
+                document_ids=document_ids, candidate_count=candidate_count,
+                result_count=result_count, use_reranker=use_reranker,
+                chat_id=chat_id, cancel_event=cancel_event,
+            )
+
+
+    def _retrieve_multi_query_locked(
+        self, queries: list[str], *, rerank_query: str, library_id: str,
+        document_ids: list[str], candidate_count: int = 30, result_count: int = 6,
+        use_reranker: bool = True, chat_id: str | None = None,
+        cancel_event: threading.Event | None = None,
+    ) -> dict[str, Any]:
+        """Embed and retrieve sequentially, reranking each query's candidates separately.
+
+        A normal chat turn searches with its original user request. When three
+        reviewed search questions are supplied, those become three independent
+        search targets for the same selected embedder and vector database.
+        Each query independently reranks its candidate pool and selects up to
+        result_count passages. Repeated chunk identities across queries collapse
+        to one source: the occurrence with the highest reranker score is the
+        representative, while all per-query score/rank details remain available.
+        """
+        self._check_retrieval_cancel(cancel_event)
+        if getattr(self, "registry_enabled", False):
+            self.ensure_library_active(library_id)
+        clean_queries = [str(item).strip() for item in queries if str(item).strip()][:3]
+        if not clean_queries:
+            clean_queries = [str(rerank_query).strip()]
+        try:
+            result_count = max(1, min(20, int(result_count)))
+            candidate_count = max(result_count, min(100, max(1, int(candidate_count))))
+        except (TypeError, ValueError) as exc:
+            raise ValueError("Knowledge candidate_count and result_count must be integers.") from exc
+        reranker_loaded = self.reranker is not None
+        reranker_used = bool(use_reranker and reranker_loaded)
+        # The embedder retrieves only the final Top-K when reranking is off or
+        # unavailable. The larger candidate pool is used only when a reranker
+        # will actually score those candidates.
+        vector_candidate_limit = candidate_count if reranker_used else result_count
+        if not document_ids:
+            return {
+                "retrieval_id": None, "sources": [], "chat_sources": [], "prompt_context": "", "queries": clean_queries,
+                "used_reranker": False,
+                "diagnostics": {
+                    "state": "no_selected_profiles", "selected_profile_count": 0,
+                    "embedder_query_count": 0, "vector_candidate_count": 0,
+                    "source_count": 0, "reranker_state": "not_run",
+                },
+            }
+        if self.embedder is None:
+            raise RuntimeError("Select a library with a registered embedder before using document retrieval.")
+
+        indexed_identity = self.store._parse_setting(self.store.settings().get("indexed_embedder_identity"))
+        current_identity = self.embedder_identity or (
+            self._model_identity(self.embedder_path) if self.embedder_path else None
+        )
+        if (not getattr(self, "registry_enabled", False)
+                and indexed_identity and current_identity != indexed_identity):
+            raise RuntimeError("The loaded embedder does not match the model used to create the knowledge index.")
+
+        docs = {
+            (str(item["id"]), str(item["active_index_version"])): item
+            for item in document_ids
+            if isinstance(item, dict) and item.get("id") and item.get("active_index_version")
+        }
+        if not docs:
+            resolved = self.store.resolve_explicit_documents(
+                library_id, [], [str(item) for item in document_ids]
+            )
+            docs = {
+                (str(row["id"]), str(row["active_index_version"])): row
+                for row in resolved
+            }
+        if not docs:
+            return {
+                "retrieval_id": None, "sources": [], "chat_sources": [], "prompt_context": "", "queries": clean_queries,
+                "used_reranker": False,
+                "diagnostics": {
+                    "state": "no_selected_profiles", "selected_profile_count": 0,
+                    "embedder_query_count": 0, "vector_candidate_count": 0,
+                    "source_count": 0, "reranker_state": "not_run",
+                },
+            }
+
+        self._check_retrieval_cancel(cancel_event)
+        _db, table = self._vector_db()
+        pairs = list(docs)
+        ids = [document_id for document_id, _version in pairs]
+        versions = [version for _document_id, version in pairs]
+        if not all(re.fullmatch(r"[0-9a-fA-F-]{32,36}", value) for value in ids + versions):
+            raise ValueError("Invalid internal document or index version identifier.")
+        filter_expr = " OR ".join(
+            f"(document_id = '{document_id}' AND index_version = '{version}')"
+            for document_id, version in pairs
+        )
+
+        # Embed queries before acquiring the vector read lock. All query searches
+        # then share one short read section, so a deletion/compaction cannot split
+        # a multi-query retrieval across different vector-store states. Reranking
+        # happens after releasing the lock and therefore does not block maintenance.
+        query_vectors: list[list[float]] = []
+        for query_text in clean_queries:
+            self._check_retrieval_cancel(cancel_event)
+            with self.embedder_lock:
+                query_vectors.append(self._embed_text(query_text, purpose="query"))
+        self._check_retrieval_cancel(cancel_event)
+
+        query_result_sets: list[list[dict[str, Any]]] = []
+        per_query_raw_candidate_counts: list[int] = []
+        with self.vector_access_lock.read_lock():
+            for query_vector in query_vectors:
+                self._check_retrieval_cancel(cancel_event)
+                query_results, raw_candidate_count = self._search_unique_vector_candidates(
+                    table, query_vector, filter_expr, vector_candidate_limit, cancel_event,
+                    profiles_by_version=docs,
+                )
+                query_result_sets.append(query_results)
+                per_query_raw_candidate_counts.append(raw_candidate_count)
+        self._check_retrieval_cancel(cancel_event)
+
+        # Score each query independently, then consolidate duplicate chunk IDs
+        # using the strongest reranker occurrence while retaining all query hits.
+        consolidated = self._rerank_and_consolidate_query_results(
+            clean_queries, query_result_sets, docs,
+            result_count=result_count, reranker_used=reranker_used,
+            cancel_event=cancel_event,
+        )
+        all_query_hits = consolidated["all_query_hits"]
+        selected_chunk_key_set = consolidated["selected_chunk_key_set"]
+        per_query_counts = consolidated["per_query_counts"]
+        per_query_selected_counts = consolidated["per_query_selected_counts"]
+        per_query_reranker_calls = consolidated["per_query_reranker_calls"]
+        all_candidate_keys = consolidated["all_candidate_keys"]
+        selected = [all_query_hits[key] for key in consolidated["selected_chunk_keys"]]
+        refill_candidates = [
+            item for key, item in all_query_hits.items()
+            if key not in selected_chunk_key_set
+        ]
+        candidate_count = len(all_candidate_keys)
+        if not selected:
+            return {
+                "retrieval_id": None, "sources": [], "chat_sources": [], "prompt_context": "",
+                "queries": clean_queries, "per_query_candidates": per_query_counts,
+                "per_query_raw_candidates": per_query_raw_candidate_counts,
+                "per_query_selected": per_query_selected_counts,
+                "candidate_count": candidate_count, "used_reranker": False,
+                "per_query_reranker_calls": per_query_reranker_calls,
+                "diagnostics": {
+                    "state": "no_matches", "selected_profile_count": len(docs),
+                    "embedder_query_count": len(query_vectors), "vector_candidate_count": candidate_count,
+                    "source_count": 0,
+                    "reranker_state": ("not_loaded" if use_reranker and not reranker_loaded
+                                       else ("disabled" if not use_reranker else "no_candidates")),
+                },
+            }
+
+        self._check_retrieval_cancel(cancel_event)
+        with self.vector_access_lock.read_lock():
+            current_document_versions = self.store.current_retrieval_document_ids(
+                library_id, list(docs.values())
+            )
+            selected = [
+                item for item in selected
+                if (str(item.get("document_id") or ""), str(item.get("index_version") or ""))
+                in current_document_versions
+            ]
+            refill_candidates = [
+                item for item in refill_candidates
+                if (str(item.get("document_id") or ""), str(item.get("index_version") or ""))
+                in current_document_versions
+            ]
+            if not selected:
+                return {
+                    "retrieval_id": None, "sources": [], "chat_sources": [], "prompt_context": "",
+                    "queries": clean_queries, "per_query_candidates": per_query_counts,
+                    "per_query_raw_candidates": per_query_raw_candidate_counts,
+                    "per_query_selected": per_query_selected_counts,
+                    "candidate_count": candidate_count, "used_reranker": False,
+                    "per_query_reranker_calls": per_query_reranker_calls,
+                    "diagnostics": {
+                        "state": "stale_results", "selected_profile_count": len(docs),
+                        "embedder_query_count": len(query_vectors),
+                        "vector_candidate_count": candidate_count, "source_count": 0,
+                        "reranker_state": ("used" if reranker_used else
+                                           ("not_loaded" if use_reranker and not reranker_loaded else "disabled")),
+                    },
+                }
+            # Keep original source cards separate from the merged chat context.
+            display_items, chat_sources, sources = self._build_retrieval_context_outputs(
+                selected, refill_candidates, reranker_used=reranker_used,
+                cancel_event=cancel_event,
+            )
+            retrieval_id = self.store.record_retrieval(
+                chat_id, library_id, str(rerank_query), display_items, reranker_used
+            )
+        prompt_context = self._build_retrieval_prompt_context(chat_sources)
+        return {
+            "retrieval_id": retrieval_id, "sources": sources, "chat_sources": chat_sources, "prompt_context": prompt_context,
+            "used_reranker": reranker_used, "candidate_count": candidate_count,
+            "per_query_candidates": per_query_counts,
+            "per_query_raw_candidates": per_query_raw_candidate_counts,
+            "per_query_selected": per_query_selected_counts,
+            "per_query_reranker_calls": per_query_reranker_calls,
+            "queries": clean_queries,
+            "diagnostics": {
+                "state": "retrieved", "selected_profile_count": len(docs),
+                "embedder_query_count": len(query_vectors),
+                "vector_candidate_count": candidate_count, "source_count": len(sources),
+                "chat_context_count": len(chat_sources),
+                "merged_passage_count": sum(1 for item in chat_sources if item.get("is_merged")),
+                "reranker_state": ("used" if reranker_used else
+                                   ("not_loaded" if use_reranker and not reranker_loaded else "disabled")),
+            },
+        }
+
+
+    def retrieve_for_chat(self, chat_id: str, query: str,
+                          search_queries: list[str] | None = None,
+                          cancel_event: threading.Event | None = None) -> dict[str, Any]:
+        if getattr(self, "registry_enabled", False):
+            config = self.get_chat_settings(chat_id)
+            if config.get("library_id"):
+                self.ensure_library_active(str(config["library_id"]))
+        config, documents = self.store.resolve_chat_documents(chat_id)
+        if not config.get("enabled"):
+            return {
+                "retrieval_id": None, "sources": [], "chat_sources": [], "prompt_context": "",
+                "diagnostics": {
+                    "state": "disabled", "selected_profile_count": len(documents),
+                    "embedder_query_count": 0, "vector_candidate_count": 0,
+                    "source_count": 0, "reranker_state": "not_run",
+                },
+            }
+        if not documents:
+            return {
+                "retrieval_id": None, "sources": [], "chat_sources": [], "prompt_context": "",
+                "diagnostics": {
+                    "state": "no_selected_profiles", "selected_profile_count": 0,
+                    "embedder_query_count": 0, "vector_candidate_count": 0,
+                    "source_count": 0, "reranker_state": "not_run",
+                },
+            }
+        # Ordinary Q/A searches with the latest user request. When the user
+        # explicitly submits generated search questions, those three reviewed
+        # questions are the retrieval targets for this turn; the original user
+        # message remains unchanged in chat history and is used to generate them.
+        retrieval_inputs = search_queries if search_queries else [query]
+        queries: list[str] = []
+        seen_queries: set[str] = set()
+        for item in retrieval_inputs:
+            clean_item = str(item).strip()
+            normalized = clean_item.casefold()
+            if clean_item and normalized not in seen_queries:
+                seen_queries.add(normalized)
+                queries.append(clean_item)
+        return self.retrieve_multi_query(
+            queries, rerank_query=query, library_id=config["library_id"], document_ids=documents,
+            candidate_count=config["candidate_count"], result_count=config["result_count"],
+            use_reranker=config["use_reranker"], chat_id=chat_id, cancel_event=cancel_event,
+        )
+
+
+    def retrieve_for_api(
+        self, query: str, payload: dict[str, Any] | None,
+        cancel_event: threading.Event | None = None,
+    ) -> dict[str, Any]:
+        if not payload:
+            return {"retrieval_id": None, "sources": [], "chat_sources": [], "prompt_context": ""}
+        nested = isinstance(payload.get("knowledge"), dict)
+        knowledge = payload["knowledge"] if nested else payload
+        # Presence of an explicit nested knowledge object opts in unless it
+        # explicitly says enabled=false. Direct legacy fields still require
+        # use_knowledge=true at the endpoint boundary.
+        enabled = knowledge.get("enabled", knowledge.get("use_knowledge", nested))
+        if not enabled:
+            return {"retrieval_id": None, "sources": [], "chat_sources": [], "prompt_context": ""}
+        library_id = str(knowledge.get("library_id") or "default")
+        try:
+            result_count = max(1, min(20, int(knowledge.get("result_count", 6))))
+            candidate_count = max(result_count, min(100, max(1, int(knowledge.get("candidate_count", 30)))))
+        except (TypeError, ValueError) as exc:
+            raise ValueError("Knowledge candidate_count and result_count must be integers.") from exc
+        topic_ids = knowledge.get("topic_ids") or []
+        document_ids = knowledge.get("document_ids") or []
+        if not isinstance(topic_ids, list) or not isinstance(document_ids, list):
+            raise ValueError("knowledge.topic_ids and knowledge.document_ids must be arrays.")
+        profiles = knowledge.get("profiles") or []
+        if not isinstance(profiles, list):
+            raise ValueError("knowledge.profiles must be an array.")
+        if getattr(self, "registry_enabled", False):
+            self.ensure_library_active(library_id)
+        documents = self.store.resolve_explicit_documents(library_id, topic_ids, document_ids, profiles)
+        search_queries = knowledge.get("queries", knowledge.get("search_queries"))
+        if search_queries is not None:
+            if (not isinstance(search_queries, list) or not search_queries
+                    or len(search_queries) > 3 or not all(isinstance(item, str) and item.strip() for item in search_queries)):
+                raise ValueError("knowledge.queries must contain between one and three non-empty strings.")
+            return self.retrieve_multi_query(
+                search_queries, rerank_query=query, library_id=library_id, document_ids=documents,
+                candidate_count=candidate_count, result_count=result_count,
+                use_reranker=bool(knowledge.get("use_reranker", True)),
+                cancel_event=cancel_event,
+            )
+        return self.retrieve(query, library_id=library_id, document_ids=documents,
+                             candidate_count=candidate_count, result_count=result_count,
+                             use_reranker=bool(knowledge.get("use_reranker", True)),
+                             cancel_event=cancel_event)

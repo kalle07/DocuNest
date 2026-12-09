@@ -7,5 +7,9 @@ gguf-parser
 lancedb>=0.17
 pyarrow>=18
 numpy>=1.26
-pymupdf>=1.24
+PyMuPDF>=1.26,<=1.28.2
 psutil>=5.9
+
+# llama.cpp: CUDA 12.8 prebuilt wheel
+# Windows x64, CPython 3.12
+llama-cpp-python @ https://github.com/JamePeng/llama-cpp-python/releases/download/v0.4.9-cu128-win-20261201/llama_cpp_python-0.4.9+cu128-cp312-cp312-win_amd64.whl ; sys_platform == "win32" and python_version == "3.12" and platform_machine == "AMD64"

@@ -34,13 +34,13 @@ These are suggested locations, not a requirement. You can store models elsewhere
 
 Download the model files from a source you trust, such as the model author's Hugging Face repository. Check the model card and license before downloading.
 
-You need these model types:
+You need these model types, suggestion:
 
 | Model type | Purpose | Suggested folder |
 |---|---|---|
-| Chat / Instruct model | Generates the assistant's answers | `models\llm\` |
-| Embedding model | Converts document passages and questions into vectors for semantic search | `models\embedder\` |
-| Reranker *(optional)* | Reorders retrieved passages so the most relevant ones are considered first | `models\embedder\` |
+| Chat / Instruct model | Generates the assistant's answers | `models\llm\`  https://huggingface.co/kalle07/embedder_collection/blob/main/LFM3-1.7B-Q8_0.gguf |
+| Embedding model | Converts document passages and questions into vectors for semantic search | `models\embedder\`  https://huggingface.co/kalle07/embedder_collection/blob/main/bge-m3.F16.gguf |
+| Reranker *(optional)* | Reorders retrieved passages so the most relevant ones are considered first | `models\embedder\`  https://huggingface.co/kalle07/embedder_collection/blob/main/bge-reranker-v2-m3-FP16.gguf|
 
 Use **GGUF** files for these models. An embedding model is not a chat model, and a reranker is not a replacement for an embedding model. Make sure the repository provides the correct model type and a GGUF version compatible with llama.cpp.
 

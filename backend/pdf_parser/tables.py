@@ -2,18 +2,26 @@
 
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple, Union
-from .overlap import (
-    combine_nonempty_texts,
-    horizontal_overlap_width,
-    is_close_above_table,
-    is_close_below_table,
-    is_small_text_block,
-)
-from .layout import BoundingBox
-
-
-
-from .post_process import fix_hyphenated_lines, remove_nonprintable_chars
+if __package__:
+    from .overlap import (
+        combine_nonempty_texts,
+        horizontal_overlap_width,
+        is_close_above_table,
+        is_close_below_table,
+        is_small_text_block,
+    )
+    from .layout import BoundingBox
+    from .post_process import fix_hyphenated_lines, remove_nonprintable_chars
+else:  # Standalone parser imports sibling modules from its directory.
+    from overlap import (
+        combine_nonempty_texts,
+        horizontal_overlap_width,
+        is_close_above_table,
+        is_close_below_table,
+        is_small_text_block,
+    )
+    from layout import BoundingBox
+    from post_process import fix_hyphenated_lines, remove_nonprintable_chars
 
 # Placeholder cell values treated as empty (case-insensitive).
 _PLACEHOLDER_VALUES = ("", "null", "none", "nan", "-", "_")
@@ -764,6 +772,7 @@ class TableProcessor:
         max_chars: int = 250,
         max_distance_px: float = 10.0,
         max_overlap_px: float = 2.0,
+        attach_below: bool = True,
     ) -> "TableData":
         """
         Attach small nearby text blocks to a table.
@@ -824,8 +833,10 @@ class TableProcessor:
                     best_above_text = stripped_text
                     best_above_gap = abs(gap)
 
-            # Candidate below the table.
-            if is_close_below_table(
+            # Candidate below the table. Some text-position detectors already
+            # provide a description/footer as part of the detected table; in
+            # that case the next section heading must not be attached as well.
+            if attach_below and is_close_below_table(
                 table_bbox,
                 bbox,
                 max_distance_px=max_distance_px,

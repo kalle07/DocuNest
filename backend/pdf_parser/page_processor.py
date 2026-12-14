@@ -7,15 +7,32 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import pymupdf
 
-from .converter import ConversionConfig, ConversionStats
-from .drawings import DrawingExtractor, DrawingInfo
-from .formula import FormulaExtractor, FormulaInfo
-from .images import ImageExtractor, ImageInfo
-from .layout import BoundingBox, passes_size_filter
-from .overlap import calculate_bbox_overlap, check_margin_violation
-from .post_process import count_characters, count_words, fix_hyphenated_lines, remove_nonprintable_chars
-from .tables import TableData, TableProcessor
-from .table_layout import TextPositionTableDetector
+if __package__:
+    from .converter import ConversionConfig, ConversionStats
+    from .drawings import DrawingExtractor, DrawingInfo
+    from .formula import FormulaExtractor, FormulaInfo
+    from .images import ImageExtractor, ImageInfo
+    from .layout import BoundingBox, passes_size_filter
+    from .overlap import calculate_bbox_overlap, check_margin_violation
+    from .post_process import (
+        count_characters, count_words, fix_hyphenated_lines,
+        remove_nonprintable_chars,
+    )
+    from .tables import TableData, TableProcessor
+    from .table_layout import TextPositionTableDetector
+else:  # Standalone parser imports sibling modules from its directory.
+    from converter import ConversionConfig, ConversionStats
+    from drawings import DrawingExtractor, DrawingInfo
+    from formula import FormulaExtractor, FormulaInfo
+    from images import ImageExtractor, ImageInfo
+    from layout import BoundingBox, passes_size_filter
+    from overlap import calculate_bbox_overlap, check_margin_violation
+    from post_process import (
+        count_characters, count_words, fix_hyphenated_lines,
+        remove_nonprintable_chars,
+    )
+    from tables import TableData, TableProcessor
+    from table_layout import TextPositionTableDetector
 
 class PageProcessor:
     """Process a single PDF page and extract text, tables, images, and drawings."""
@@ -52,7 +69,8 @@ class PageProcessor:
 
         # Containers for bounding boxes that help avoid duplicate extractions
         reference_bboxes: Dict[str, List[Tuple[float, float, float, float]]] = {
-            "tables": [],
+            "tables": [],  # Line-based table bboxes; these retain existing text exclusion.
+            "accepted_tables": [],  # All accepted tables, including inferred text-position tables.
             "text_blocks": [],
             "formula_blocks": [],
             "images": [],
@@ -433,6 +451,7 @@ class PageProcessor:
                     reference_bboxes=reference_bboxes,
                     page_text_blocks=page_text_blocks,
                     content=content,
+                    preserve_source_text=True,
                 )
 
         return content
@@ -446,8 +465,14 @@ class PageProcessor:
         reference_bboxes: Dict[str, List[Tuple[float, float, float, float]]],
         page_text_blocks: List[Tuple],
         content: List[str],
+        preserve_source_text: bool = False,
     ) -> bool:
-        """Apply the shared validation, reconstruction, and output pipeline."""
+        """Apply table processing, optionally retaining all source text blocks.
+
+        Text-position tables are inferred from text geometry rather than
+        detected from explicit PDF table boundaries. Their bounding boxes must
+        therefore never suppress the original text extraction.
+        """
         raw_table["table_number"] = table_num
         raw_table["page_number"] = page_num
         table_bbox = BoundingBox.from_tuple(raw_table["bbox"]).to_tuple()
@@ -470,7 +495,8 @@ class PageProcessor:
 
         if (
             self.config.max_items_per_page > 0
-            and len(reference_bboxes["tables"]) >= self.config.max_items_per_page
+            and len(reference_bboxes.get("accepted_tables", reference_bboxes["tables"]))
+            >= self.config.max_items_per_page
         ):
             self.stats.tables_skipped_limit += 1
             return False
@@ -491,20 +517,45 @@ class PageProcessor:
         self.stats.table_hyphens_fixed += table_fix_count
 
         attached_bboxes = set(reference_bboxes.get("attached_text_blocks", []))
+        accepted_table_bboxes = reference_bboxes.setdefault("accepted_tables", [])
+
+        # Do not let a text block already covered by an earlier accepted table
+        # be reused as the headline/description of a neighbouring table. This
+        # occurs in dense score sheets where the team-total/percentage block
+        # sits directly above the separate score-by-period table.
+        for block in page_text_blocks:
+            if not block or len(block) < 5:
+                continue
+            block_bbox = tuple(float(value) for value in block[:4])
+            if any(
+                self._table_bbox_overlap_ratio(block_bbox, existing_bbox) >= 0.95
+                for existing_bbox in accepted_table_bboxes
+            ):
+                attached_bboxes.add(block_bbox)
+
+        attachment_bboxes = set(attached_bboxes) if preserve_source_text else attached_bboxes
         table_data = TableProcessor.attach_nearby_text_blocks(
             table_data,
             BoundingBox.from_tuple(table_bbox),
             page_text_blocks,
-            attached_bboxes,
+            attachment_bboxes,
             max_lines=2,
             max_chars=250,
             max_distance_px=10.0,
             max_overlap_px=2.0,
+            attach_below=(
+                table_data.description is None
+                or raw_table.get("detection_method") != "text_position_numeric_grid"
+            ),
         )
-        reference_bboxes["attached_text_blocks"] = list(attached_bboxes)
+        if not preserve_source_text:
+            reference_bboxes["attached_text_blocks"] = list(attached_bboxes)
 
         self._record_table_counts(table_data)
-        reference_bboxes["tables"].append(table_bbox)
+        accepted_table_bboxes.append(table_bbox)
+        if not preserve_source_text:
+            # Only explicit line-based table bounds may suppress original text.
+            reference_bboxes["tables"].append(table_bbox)
         content.extend(self._format_table_output(table_data, page_num, table_num))
         return True
 

@@ -22,7 +22,11 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 import psutil                 # Provides cpu_count(logical=False) → physical cores
 import pymupdf                # PyMuPDF – PDF parsing, page access, drawing/image extraction
 
-from ..resource_limits import worker_limits
+# for knowledge RAG project  _>  ..resource_limits import worker_limits
+if __package__:
+    from .resource_limits import worker_limits
+else:  # Running the standalone parser from its own directory.
+    from resource_limits import worker_limits
 
 # ----------------------------------------------------------------------
 # Enumerations and configuration dataclasses
@@ -150,7 +154,10 @@ def _process_pages_worker(
     Returns a list of (page_num, content, stats) tuples — one per page in the chunk.
     Exceptions are handled per-page to ensure a single bad page doesn't kill the whole chunk.
     """
-    from .page_processor import PageProcessor
+    if __package__:
+        from .page_processor import PageProcessor
+    else:  # Standalone ``main.py`` imports ``converter`` directly.
+        from page_processor import PageProcessor
 
     config = ConversionConfig(**config_dict)
     results: List[Tuple[int, str, Dict[str, int]]] = []
@@ -419,7 +426,10 @@ class PDFValidator:
         Return ``None`` rather than a misleading partial count if any page
         cannot be read.
         """
-        from .post_process import count_words
+        if __package__:
+            from .post_process import count_words
+        else:
+            from post_process import count_words
 
         total_words = 0
         failed_pages: list[int] = []
@@ -751,7 +761,8 @@ class PDFConverter:
             )
 
         tasks = create_processing_tasks(valid_files, cores)
-        limits = worker_limits(
+
+        limits = worker_limits( 
             len(tasks), cores, memory_per_worker_mb=512, hard_max_workers=12
         )
         effective_workers = max(1, int(limits["workers"]))
@@ -1081,7 +1092,10 @@ def run_full_conversion(
 def __getattr__(name: str) -> Any:
     """Preserve the former ``converter.PageProcessor`` import path lazily."""
     if name == "PageProcessor":
-        from .page_processor import PageProcessor
+        if __package__:
+            from .page_processor import PageProcessor
+        else:
+            from page_processor import PageProcessor
 
         return PageProcessor
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

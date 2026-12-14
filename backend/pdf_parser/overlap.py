@@ -3,7 +3,10 @@
 import math
 from typing import Any, Optional, Tuple
 
-from .layout import BoundingBox
+if __package__:
+    from .layout import BoundingBox
+else:  # Standalone parser imports sibling modules from its directory.
+    from layout import BoundingBox
 
 
 def calculate_bbox_overlap(

@@ -11,14 +11,24 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import pymupdf
 
-from .layout import BoundingBox
-from .overlap import (
-    calculate_bbox_distance,
-    calculate_bbox_overlap,
-    check_margin_violation,
-    is_high_overlap_similar_size,
-)
-from .post_process import count_non_whitespace_chars
+if __package__:
+    from .layout import BoundingBox
+    from .overlap import (
+        calculate_bbox_distance,
+        calculate_bbox_overlap,
+        check_margin_violation,
+        is_high_overlap_similar_size,
+    )
+    from .post_process import count_non_whitespace_chars
+else:  # Standalone parser imports sibling modules from its directory.
+    from layout import BoundingBox
+    from overlap import (
+        calculate_bbox_distance,
+        calculate_bbox_overlap,
+        check_margin_violation,
+        is_high_overlap_similar_size,
+    )
+    from post_process import count_non_whitespace_chars
 
 
 @dataclass

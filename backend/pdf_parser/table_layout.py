@@ -23,6 +23,8 @@ class _TextLine:
     x1: float
     y1: float
     text: str
+    is_bold: bool = False
+    font_size: float = 0.0
 
     @property
     def center_x(self) -> float:
@@ -127,7 +129,9 @@ class TextPositionTableDetector:
         if not words:
             return []
 
-        text_lines = self._build_text_lines(words)
+        raw_dict = page.get_text("rawdict")
+        line_styles = self._extract_line_styles(raw_dict)
+        text_lines = self._build_text_lines(words, line_styles)
         if len(text_lines) < 3:
             return []
 
@@ -137,17 +141,35 @@ class TextPositionTableDetector:
             return []
 
         candidates: List[_TableCandidate] = []
+
+        # A token-level pass is especially useful for dense numeric tables. PDFs
+        # frequently store several visually separate cells in one text span
+        # (for example "15 24 10 17" or "FG FGA 3P"). The character boxes in
+        # rawdict preserve the x positions needed to split those spans safely.
+        position_lines = self._build_position_tokens(page, rawdict=raw_dict)
+        position_visual_lines = self._group_visual_lines(position_lines)
+        structured_candidates = self._build_structured_numeric_candidates(
+            page, position_visual_lines
+        )
+        candidates.extend(structured_candidates)
+
+        # Preserve the existing generic detector for documents that do not
+        # have a dense, repeated numeric grid. This remains a separate method
+        # inside the text-position option; it does not call the line detector.
         numeric_runs = self._group_numeric_rows(visual_lines)
         for run in numeric_runs:
             candidate = self._build_numeric_candidate(
                 page, run, visual_lines, text_lines, text_blocks
             )
-            if candidate is not None:
+            if candidate is not None and not any(
+                self._overlap_ratio(candidate.bbox, item.bbox) >= 0.80
+                for item in candidates
+            ):
                 candidates.append(candidate)
 
         # Non-numeric tables are still detectable from repeated spatial column
-        # relationships. Only attempt this when the numeric path did not already
-        # cover the same region.
+        # relationships. Only attempt this when an earlier text-position path
+        # did not already cover the same region.
         generic_runs = self._group_multi_column_rows(visual_lines)
         for run in generic_runs:
             candidate = self._build_generic_candidate(
@@ -162,7 +184,517 @@ class TextPositionTableDetector:
         candidates.sort(key=lambda item: (item.bbox[1], item.bbox[0]))
         return [candidate.raw_table for candidate in candidates]
 
-    def _build_text_lines(self, words: Sequence[Sequence[Any]]) -> List[_TextLine]:
+    def _build_position_tokens(
+        self,
+        page: Any,
+        rawdict: Optional[Dict[str, Any]] = None,
+    ) -> List[_TextLine]:
+        """Split raw PDF text spans into positioned tokens.
+
+        ``get_text("words")`` can still return a single item for several
+        visually separate cells when the PDF stores spacing as positioned
+        glyphs instead of ordinary whitespace. ``rawdict`` exposes each
+        character box, so splitting at actual whitespace characters retains
+        reliable token coordinates without OCR or image analysis.
+        """
+        result: List[_TextLine] = []
+        raw = rawdict if rawdict is not None else page.get_text("rawdict")
+
+        for block_no, block in enumerate(raw.get("blocks", [])):
+            for line_no, line in enumerate(block.get("lines", [])):
+                for span in line.get("spans", []):
+                    chars = span.get("chars", [])
+                    current: List[Dict[str, Any]] = []
+
+                    def flush_token() -> None:
+                        if not current:
+                            return
+                        text = "".join(str(char.get("c", "")) for char in current)
+                        if not text.strip():
+                            current.clear()
+                            return
+                        boxes = [char["bbox"] for char in current if char.get("bbox")]
+                        if not boxes:
+                            current.clear()
+                            return
+                        result.append(
+                            _TextLine(
+                                block_no=block_no,
+                                line_no=line_no,
+                                x0=min(float(box[0]) for box in boxes),
+                                y0=min(float(box[1]) for box in boxes),
+                                x1=max(float(box[2]) for box in boxes),
+                                y1=max(float(box[3]) for box in boxes),
+                                text=text,
+                            )
+                        )
+                        current.clear()
+
+                    for char in chars:
+                        value = str(char.get("c", ""))
+                        if not value or value.isspace() or value in {"\u200b", "\u2060", "\ufeff"}:
+                            flush_token()
+                        else:
+                            current.append(char)
+                    flush_token()
+
+        return sorted(result, key=lambda item: (item.y0, item.x0, item.block_no, item.line_no))
+
+    @classmethod
+    def _is_time_cell(cls, value: str) -> bool:
+        """Recognize common time-like table values such as 34:40."""
+        return bool(re.fullmatch(r"\d{1,3}:\d{2}(?:\.\d+)?", str(value).strip()))
+
+    @classmethod
+    def _numeric_token_count(cls, line: _VisualLine) -> int:
+        return sum(cls._is_numeric_cell(span.text) for span in line.spans)
+
+    @staticmethod
+    def _is_status_row(line: _VisualLine) -> bool:
+        text = " ".join(span.text for span in line.spans)
+        return bool(re.search(r"\bDNP\b", text, flags=re.IGNORECASE))
+
+    @staticmethod
+    def _looks_like_numeric_header(line: _VisualLine) -> bool:
+        """Identify mixed text/number headers such as SCORE BY PERIOD 1 2 3 4."""
+        words = [span.text.strip() for span in line.spans if span.text.strip()]
+        numeric_count = sum(bool(re.fullmatch(r"\d+", word)) for word in words)
+        alpha_words = [word for word in words if re.search(r"[A-Za-z]", word)]
+        uppercase_count = sum(word.isupper() for word in alpha_words)
+        return numeric_count >= 3 and uppercase_count >= 3
+
+    def _group_structured_numeric_rows(
+        self,
+        visual_lines: Sequence[_VisualLine],
+    ) -> List[List[_VisualLine]]:
+        """Group dense numeric rows and aligned status rows into table regions."""
+        selected = [
+            line for line in visual_lines
+            if (
+                self._numeric_token_count(line) >= 5
+                and not self._looks_like_numeric_header(line)
+            ) or self._is_status_row(line)
+        ]
+        if not selected:
+            return []
+
+        ordered = sorted(selected, key=lambda item: item.center_y)
+        groups: List[List[_VisualLine]] = [[ordered[0]]]
+        # A blank lineup separator is common in sports score sheets. Keep a
+        # moderate vertical allowance; larger gaps indicate a new table.
+        max_gap = 35.0
+        for current in ordered[1:]:
+            if current.center_y - groups[-1][-1].center_y <= max_gap:
+                groups[-1].append(current)
+            else:
+                groups.append([current])
+
+        return [
+            group for group in groups
+            if sum(self._numeric_token_count(line) >= 5 for line in group) >= 2
+        ]
+
+    def _find_structured_header(
+        self,
+        visual_lines: Sequence[_VisualLine],
+        body_top: float,
+    ) -> List[_VisualLine]:
+        """Find the nearest compact heading immediately above a numeric grid."""
+        possible = [
+            line for line in visual_lines
+            if body_top - 28.0 <= line.center_y < body_top - 0.5
+            and len(line.spans) >= 3
+        ]
+        if not possible:
+            return []
+        nearest = max(possible, key=lambda item: item.center_y)
+        if body_top - nearest.center_y > 24.0:
+            return []
+        return [nearest]
+
+    def _find_structured_footer(
+        self,
+        visual_lines: Sequence[_VisualLine],
+        last_row: _VisualLine,
+        table_rows: Sequence[_VisualLine],
+    ) -> Optional[_VisualLine]:
+        """Find a compact summary line immediately below a numeric table.
+
+        The candidate must be close to the final data row and must contain
+        percentage information or recognizable aggregate-stat labels. This
+        prevents unrelated text farther down the page from being attached.
+        """
+        table_keys = {line.center_y for line in table_rows}
+        possible: List[_VisualLine] = []
+        for line in visual_lines:
+            if line.center_y <= last_row.center_y + 1.0:
+                continue
+            if line.center_y - last_row.center_y > 20.0:
+                continue
+            if any(abs(line.center_y - value) <= 0.5 for value in table_keys):
+                continue
+
+            text = " ".join(span.text.strip() for span in line.spans).upper()
+            has_percentage = "%" in text
+            has_aggregate_label = bool(
+                re.search(r"\b(?:TM\s+REB|TOT\s+TO|TM\s+FGA|TEAM\s+REB|TEAM\s+TO)\b", text)
+            )
+            if has_percentage or has_aggregate_label:
+                possible.append(line)
+
+        return min(possible, key=lambda item: item.center_y) if possible else None
+
+    def _infer_structured_columns(
+        self,
+        numeric_rows: Sequence[_VisualLine],
+    ) -> List[float]:
+        """Infer columns from repeated row anchors, without spanning headers.
+
+        The first item on each row anchors the row-label column. Remaining
+        numeric/time values align by their right edge; short text values such
+        as positions align by their left edge. Other words inside a long row
+        label are deliberately ignored so player names cannot become columns.
+        """
+        anchors: List[Tuple[str, float, float, int]] = []
+        for row_index, line in enumerate(numeric_rows):
+            spans = sorted(line.spans, key=lambda item: item.x0)
+            if not spans:
+                continue
+
+            first = spans[0]
+            anchors.append(("left", first.x0, first.center_x, row_index))
+
+            for span in spans[1:]:
+                if self._is_numeric_cell(span.text) or self._is_time_cell(span.text):
+                    # A numeric value may legitimately be the first data
+                    # column of a compact table (e.g. period scores at x=117).
+                    anchors.append(("right", span.x1, span.center_x, row_index))
+                elif span.x0 >= 130.0:
+                    anchors.append(("left", span.x0, span.center_x, row_index))
+                # Other short words in the first label cell are ignored; they
+                # must not become separate inferred columns.
+
+        clusters: List[Dict[str, Any]] = []
+        for mode in ("left", "right"):
+            mode_anchors = sorted(
+                (item for item in anchors if item[0] == mode),
+                key=lambda item: item[1],
+            )
+            mode_clusters: List[List[Tuple[str, float, float, int]]] = []
+            for anchor in mode_anchors:
+                best: Optional[List[Tuple[str, float, float, int]]] = None
+                for cluster in mode_clusters:
+                    center = float(median(item[1] for item in cluster))
+                    if abs(anchor[1] - center) <= self.COLUMN_EDGE_TOLERANCE:
+                        if best is None or abs(anchor[1] - center) < abs(
+                            anchor[1] - float(median(item[1] for item in best))
+                        ):
+                            best = cluster
+                if best is None:
+                    mode_clusters.append([anchor])
+                else:
+                    best.append(anchor)
+
+            for cluster in mode_clusters:
+                row_count = len({item[3] for item in cluster})
+                if row_count < 2:
+                    continue
+                clusters.append({
+                    "center": float(median(item[2] for item in cluster)),
+                    "rows": row_count,
+                    "mode": mode,
+                })
+
+        centers = sorted(item["center"] for item in clusters)
+        deduplicated: List[float] = []
+        for center in centers:
+            if not deduplicated or center - deduplicated[-1] > 9.0:
+                deduplicated.append(center)
+            else:
+                deduplicated[-1] = (deduplicated[-1] + center) / 2.0
+        return deduplicated if len(deduplicated) <= 24 else []
+
+    @staticmethod
+    def _nearest_column_index(x: float, columns: Sequence[float]) -> int:
+        return min(range(len(columns)), key=lambda index: abs(columns[index] - x))
+
+    def _structured_cell_column(
+        self,
+        span: _TextLine,
+        columns: Sequence[float],
+        x_edges: Sequence[float],
+        *,
+        status_text: bool = False,
+    ) -> int:
+        """Map a token to a logical column using its text type and position."""
+        if status_text:
+            return self._nearest_column_index(span.x0, columns)
+
+        # Words within the leftmost label cell (player/team names) may start at
+        # different x positions; the first column is a broad text region.
+        if span.x0 < x_edges[1]:
+            return 0
+
+        return self._nearest_column_index(span.center_x, columns)
+
+    def _build_structured_numeric_candidate(
+        self,
+        page: Any,
+        row_run: Sequence[_VisualLine],
+        all_visual_lines: Sequence[_VisualLine],
+    ) -> Optional[_TableCandidate]:
+        """Build a dense numeric table from token coordinates and row patterns."""
+        row_lines = sorted(row_run, key=lambda item: item.center_y)
+        numeric_rows = [line for line in row_lines if self._numeric_token_count(line) >= 5]
+        if len(numeric_rows) < 2:
+            return None
+
+        body_top = min(line.y0 for line in numeric_rows)
+        header_lines = self._find_structured_header(all_visual_lines, body_top)
+        if not header_lines:
+            return None
+
+        numeric_counts = [self._numeric_token_count(line) for line in numeric_rows]
+        columns = self._infer_structured_columns(numeric_rows)
+        if len(columns) < 3:
+            return None
+
+        dense_grid = (
+            len(numeric_rows) >= 3
+            and float(median(numeric_counts)) >= 8.0
+            and len(columns) >= 12
+        )
+        compact_labeled_grid = (
+            len(numeric_rows) >= 2
+            and self._looks_like_numeric_header(header_lines[-1])
+            and float(median(numeric_counts)) >= 4.0
+        )
+        # The tuned path is for genuinely wide numeric layouts (and compact
+        # score-like grids with an explicit mixed text/number header). Smaller
+        # numeric tables continue through the existing general text-position
+        # logic, avoiding changes to previously working 5- or 6-column tables.
+        if not (dense_grid or compact_labeled_grid):
+            return None
+
+        table_spans = [span for line in row_lines for span in line.spans]
+        table_spans.extend(span for line in header_lines for span in line.spans)
+        table_x0 = min(span.x0 for span in table_spans)
+        table_x1 = max(span.x1 for span in table_spans)
+        if table_x1 <= table_x0:
+            return None
+
+        x_edges = [table_x0]
+        x_edges.extend((columns[index] + columns[index + 1]) / 2.0 for index in range(len(columns) - 1))
+        x_edges.append(table_x1)
+        if any(x_edges[index + 1] <= x_edges[index] + 0.5 for index in range(len(x_edges) - 1)):
+            return None
+
+        header_cells: List[List[str]] = [[] for _ in columns]
+        for header_line in header_lines:
+            for span in sorted(header_line.spans, key=lambda item: item.x0):
+                column = self._structured_cell_column(span, columns, x_edges)
+                header_cells[column].append(span.text.strip())
+        header_row: List[Optional[str]] = [
+            " ".join(value for value in values if value) or None
+            for values in header_cells
+        ]
+        if header_row and header_row[0] is None:
+            header_row[0] = "Player"
+
+        # Build every row from its own visual line. This is important for PDFs
+        # whose whole table is one PyMuPDF text block: repeated x alignment
+        # represents columns, not vertically merged cells.
+        matrix: List[List[Any]] = [header_row]
+        for row in row_lines:
+            cells: List[List[Tuple[float, str]]] = [[] for _ in columns]
+            is_status = self._is_status_row(row)
+            if is_status:
+                left_tokens = [span for span in row.spans if span.x0 < x_edges[1]]
+                right_tokens = [span for span in row.spans if span.x0 >= x_edges[1]]
+                if left_tokens:
+                    cells[0].append((min(span.x0 for span in left_tokens), " ".join(
+                        span.text.strip() for span in sorted(left_tokens, key=lambda item: item.x0)
+                    )))
+                if right_tokens:
+                    status_span = min(right_tokens, key=lambda item: item.x0)
+                    status_column = self._nearest_column_index(
+                        status_span.center_x, columns
+                    )
+                    cells[status_column].append((status_span.x0, " ".join(
+                        span.text.strip() for span in sorted(right_tokens, key=lambda item: item.x0)
+                    )))
+            else:
+                for span in sorted(row.spans, key=lambda item: item.x0):
+                    column = self._structured_cell_column(span, columns, x_edges)
+                    cells[column].append((span.x0, span.text.strip()))
+
+            matrix.append([
+                " ".join(value for _, value in sorted(items, key=lambda item: item[0]) if value)
+                or None
+                for items in cells
+            ])
+
+        # Some score sheets put team shooting percentages and team-level notes
+        # immediately below the numeric totals. PyMuPDF can keep these notes in
+        # the same source text block as the table rows. Preserve that line as a
+        # merged description row instead of suppressing it with the table bbox
+        # and silently losing it from both table JSON and normal page text.
+        footer_line = self._find_structured_footer(
+            all_visual_lines,
+            row_lines[-1],
+            row_lines,
+        )
+        if footer_line is not None:
+            footer_text = " ".join(
+                span.text.strip()
+                for span in sorted(footer_line.spans, key=lambda item: item.x0)
+                if span.text.strip()
+            )
+            if footer_text:
+                matrix.append([footer_text] + [None] * (len(columns) - 1))
+
+        row_centers = [line.center_y for line in row_lines]
+        header_top = min(line.y0 for line in header_lines)
+        header_bottom = max(line.y1 for line in header_lines)
+        first_row_top = min(span.y0 for span in row_lines[0].spans)
+        first_data_edge = (header_bottom + first_row_top) / 2.0
+        y_edges = [header_top, first_data_edge]
+        for first, second in zip(row_centers, row_centers[1:]):
+            y_edges.append((first + second) / 2.0)
+
+        last_data_bottom = max(span.y1 for span in row_lines[-1].spans)
+        if footer_line is not None and len(matrix) > len(row_lines) + 1:
+            footer_top = (row_lines[-1].center_y + footer_line.center_y) / 2.0
+            footer_bottom = max(span.y1 for span in footer_line.spans)
+            y_edges.extend((footer_top, footer_bottom))
+        else:
+            y_edges.append(last_data_bottom)
+
+        if len(y_edges) != len(matrix) + 1 or any(
+            y_edges[index + 1] <= y_edges[index] + 0.1
+            for index in range(len(y_edges) - 1)
+        ):
+            return None
+
+        if footer_line is not None and len(matrix) > len(row_lines) + 1:
+            # Normal rectangular cells for header and data rows. The footer is
+            # represented by one full-width merged cell; TableProcessor will
+            # recognize it as the optional description row.
+            raw_cells = [
+                [x_edges[column], y_edges[row], x_edges[column + 1], y_edges[row + 1]]
+                for row in range(len(matrix) - 1)
+                for column in range(len(columns))
+            ]
+            raw_cells.append([
+                x_edges[0], y_edges[-2], x_edges[-1], y_edges[-1]
+            ])
+        else:
+            raw_cells = [
+                [x_edges[column], y_edges[row], x_edges[column + 1], y_edges[row + 1]]
+                for row in range(len(matrix))
+                for column in range(len(columns))
+            ]
+        # A PDF may store the final statistics row and its percentage/summary
+        # notes in one source text block. Expand only the table exclusion bbox
+        # to cover complete source blocks touched by table row anchors. The
+        # actual cell grid still ends at the final data row, so the notes do not
+        # become table values, but they are not emitted again as plain text.
+        source_blocks: List[Sequence[Any]] = []
+        row_centers = [line.center_y for line in row_lines]
+        for block in page.get_text("blocks"):
+            if (
+                len(block) < 5
+                or not isinstance(block[4], str)
+                or not block[4].strip()
+            ):
+                continue
+            block_y0 = float(block[1])
+            block_y1 = float(block[3])
+            if any(block_y0 - 2.0 <= center <= block_y1 + 2.0 for center in row_centers):
+                source_blocks.append(block)
+
+        bbox = (
+            min([x_edges[0], *[float(block[0]) for block in source_blocks]]),
+            y_edges[0],
+            max([x_edges[-1], *[float(block[2]) for block in source_blocks]]),
+            max([y_edges[-1], *[float(block[3]) for block in source_blocks]]),
+        )
+        nonempty_cells = sum(
+            1 for row in matrix for value in row
+            if value is not None and str(value).strip()
+        )
+        raw_table = {
+            "table_number": None,
+            "page_number": None,
+            "bbox": list(bbox),
+            "row_count": len(matrix),
+            "column_count": len(columns),
+            "cells": raw_cells,
+            "extracted_data": matrix,
+            "detection_method": "text_position_numeric_grid",
+        }
+        score = float(len(row_lines) * len(columns) + nonempty_cells)
+        return _TableCandidate(
+            raw_table=raw_table,
+            bbox=bbox,
+            row_count=len(matrix),
+            column_count=len(columns),
+            score=score,
+        )
+
+    def _build_structured_numeric_candidates(
+        self,
+        page: Any,
+        visual_lines: Sequence[_VisualLine],
+    ) -> List[_TableCandidate]:
+        candidates: List[_TableCandidate] = []
+        for row_run in self._group_structured_numeric_rows(visual_lines):
+            candidate = self._build_structured_numeric_candidate(
+                page, row_run, visual_lines
+            )
+            if candidate is None:
+                continue
+            if any(self._overlap_ratio(candidate.bbox, item.bbox) >= 0.80 for item in candidates):
+                continue
+            candidates.append(candidate)
+        return candidates
+
+    @staticmethod
+    def _extract_line_styles(raw_dict: Dict[str, Any]) -> Dict[Tuple[int, int], Tuple[bool, float]]:
+        """Return bold/font-size metadata keyed like PyMuPDF word tuples."""
+        styles: Dict[Tuple[int, int], Tuple[bool, float]] = {}
+        for block_no, block in enumerate(raw_dict.get("blocks", [])):
+            for line_no, line in enumerate(block.get("lines", [])):
+                spans = [span for span in line.get("spans", []) if span.get("text") or span.get("chars")]
+                if not spans:
+                    continue
+                char_total = 0
+                bold_chars = 0
+                sizes: List[float] = []
+                for span in spans:
+                    text = span.get("text") or "".join(
+                        str(char.get("c", "")) for char in span.get("chars", [])
+                    )
+                    char_count = max(1, len(str(text).strip()))
+                    char_total += char_count
+                    font_name = str(span.get("font", "")).lower()
+                    flags = int(span.get("flags", 0) or 0)
+                    if "bold" in font_name or "semibold" in font_name or flags & 16:
+                        bold_chars += char_count
+                    size = float(span.get("size", 0.0) or 0.0)
+                    if size > 0:
+                        sizes.extend([size] * char_count)
+                styles[(block_no, line_no)] = (
+                    bool(char_total and bold_chars / char_total >= 0.50),
+                    float(median(sizes)) if sizes else 0.0,
+                )
+        return styles
+
+    def _build_text_lines(
+        self,
+        words: Sequence[Sequence[Any]],
+        line_styles: Optional[Dict[Tuple[int, int], Tuple[bool, float]]] = None,
+    ) -> List[_TextLine]:
         grouped: Dict[Tuple[int, int], List[Sequence[Any]]] = {}
         for word in words:
             if len(word) < 8:
@@ -197,6 +729,8 @@ class TextPositionTableDetector:
                     x1=max(float(item[2]) for item in items),
                     y1=max(float(item[3]) for item in items),
                     text="".join(parts).strip(),
+                    is_bold=(line_styles or {}).get((block_no, line_no), (False, 0.0))[0],
+                    font_size=(line_styles or {}).get((block_no, line_no), (False, 0.0))[1],
                 )
             )
 
@@ -313,26 +847,41 @@ class TextPositionTableDetector:
         all_text_lines: Sequence[_TextLine],
         text_blocks: Sequence[_TextBlock],
     ) -> Optional[_TableCandidate]:
+        """Build a numeric table only when it has a nearby, aligned header.
+
+        Numeric values in ordinary prose, lists, and multi-column page layouts
+        are not sufficient evidence of a table. Require at least four aligned
+        data rows (five for a two-column layout) and a compact header directly
+        above the data region.
+        """
+        body_rows = sorted(body_rows, key=lambda item: item.center_y)
         body_top = min(line.y0 for line in body_rows)
         body_bottom = max(line.y1 for line in body_rows)
-        header_lines = [
+
+        possible_headers = [
             line
             for line in all_visual_lines
-            if body_top - self.HEADER_LOOKBACK <= line.center_y < body_top
-            and len(line.spans) >= 3
+            if body_top - 28.0 <= line.center_y < body_top - 0.5
+            and len(line.spans) >= 2
         ]
+        if not possible_headers:
+            return None
 
-        included_visual_lines = [
-            line for line in all_visual_lines
-            if body_top - self.HEADER_LOOKBACK <= line.center_y <= body_bottom + 25.0
-            and (line.center_y >= body_top - 0.1 or line in header_lines)
-        ]
+        nearest_header = max(possible_headers, key=lambda item: item.center_y)
+        if body_top - nearest_header.center_y > 24.0:
+            return None
+        header_lines = [nearest_header]
+
+        included_visual_lines = [*header_lines, *body_rows]
         columns = self._infer_columns(included_visual_lines, body_top, body_bottom)
         if len(columns) < 2:
             return None
+        minimum_rows = 5 if len(columns) == 2 else 4
+        if len(body_rows) < minimum_rows:
+            return None
 
-        # Each numeric row must populate at least two distinct inferred columns.
         mapped_data_rows: List[Tuple[_VisualLine, List[int]]] = []
+        column_hits = [0] * len(columns)
         for line in body_rows:
             occupied = {
                 self._nearest_column(span.center_x, columns)
@@ -341,7 +890,12 @@ class TextPositionTableDetector:
             }
             if len(occupied) >= 2:
                 mapped_data_rows.append((line, sorted(occupied)))
-        if len(mapped_data_rows) < 3:
+                for column_index in occupied:
+                    column_hits[column_index] += 1
+
+        if len(mapped_data_rows) < minimum_rows:
+            return None
+        if any(hit / len(mapped_data_rows) < 0.50 for hit in column_hits):
             return None
 
         return self._assemble_candidate(
@@ -356,6 +910,102 @@ class TextPositionTableDetector:
             numeric_mode=True,
         )
 
+    @staticmethod
+    def _looks_like_compact_header(line: _VisualLine) -> bool:
+        """Return True for a short, label-like row spanning multiple columns."""
+        values = [span.text.strip() for span in line.spans if span.text.strip()]
+        if len(values) < 2:
+            return False
+        alpha_values = [value for value in values if re.search(r"[A-Za-zÄÖÜäöüß]", value)]
+        if len(alpha_values) < 2:
+            return False
+        return all(
+            len(value.split()) <= 4
+            and len(value) <= 42
+            and not re.search(r"\d", value)
+            and not re.search(r"[.!?;:]\s*$", value)
+            for value in alpha_values
+        )
+
+    @staticmethod
+    def _has_styled_header(
+        header_lines: Sequence[_VisualLine],
+        body_rows: Sequence[_VisualLine],
+    ) -> bool:
+        """Require visual emphasis distinguishing a header from ordinary rows."""
+        header_spans = [span for line in header_lines for span in line.spans]
+        body_spans = [span for line in body_rows for span in line.spans]
+        if not header_spans or not body_spans:
+            return False
+
+        bold_ratio = sum(span.is_bold for span in header_spans) / len(header_spans)
+        header_sizes = [span.font_size for span in header_spans if span.font_size > 0]
+        body_sizes = [span.font_size for span in body_spans if span.font_size > 0]
+        size_emphasis = bool(
+            header_sizes
+            and body_sizes
+            and median(header_sizes) >= median(body_sizes) * 1.08
+        )
+        return bold_ratio >= 0.50 or size_emphasis
+
+    @staticmethod
+    def _generic_matrix_has_table_structure(
+        matrix: Sequence[Sequence[Any]],
+        column_count: int,
+        minimum_rows: int,
+    ) -> bool:
+        """Reject prose-like grids while retaining compact text tables.
+
+        A line-free table needs evidence beyond repeated page-column alignment.
+        The first row is treated as the header. At least one column must contain
+        compact repeated values, and the overall body must be predominantly
+        cell-like rather than sentence-like.
+        """
+        if len(matrix) < minimum_rows + 1 or column_count < 2:
+            return False
+
+        body_rows = matrix[1:]
+        column_values: List[List[str]] = [[] for _ in range(column_count)]
+        all_values: List[str] = []
+        sentence_like = 0
+
+        for row in body_rows:
+            for column_index in range(min(column_count, len(row))):
+                value = str(row[column_index] or "").strip()
+                if not value:
+                    continue
+                column_values[column_index].append(value)
+                all_values.append(value)
+                if re.search(r"[.!?;:]\s*$", value):
+                    sentence_like += 1
+
+        if not all_values:
+            return False
+
+        compact_by_column = []
+        for values in column_values:
+            if len(values) < max(2, int(minimum_rows * 0.60)):
+                compact_by_column.append(False)
+                continue
+            compact_count = sum(
+                len(value.split()) <= 4 and len(value) <= 48
+                for value in values
+            )
+            compact_by_column.append(compact_count / len(values) >= 0.75)
+
+        compact_count = sum(
+            len(value.split()) <= 4 and len(value) <= 48
+            for value in all_values
+        )
+        compact_ratio = compact_count / len(all_values)
+        sentence_ratio = sentence_like / len(all_values)
+
+        return (
+            any(compact_by_column)
+            and compact_ratio >= 0.50
+            and sentence_ratio <= 0.40
+        )
+
     def _build_generic_candidate(
         self,
         page: Any,
@@ -364,47 +1014,86 @@ class TextPositionTableDetector:
         all_text_lines: Sequence[_TextLine],
         text_blocks: Sequence[_TextBlock],
     ) -> Optional[_TableCandidate]:
-        body_top = min(line.y0 for line in row_run)
-        body_bottom = max(line.y1 for line in row_run)
-        columns = self._infer_columns(row_run, body_top, body_bottom)
+        """Build a conservative non-numeric table candidate.
+
+        Repeated alignment alone is common in ordinary multi-column documents.
+        This path therefore requires a compact header, at least four aligned
+        body rows (five for two columns), consistent column occupancy, and
+        cell-like rather than paragraph-like values.
+        """
+        ordered = sorted(row_run, key=lambda item: item.center_y)
+        if len(ordered) < 5:
+            return None
+
+        # Most tables place their header in the same visual run as the first
+        # data rows. Separate that first row only when it looks like a compact
+        # multi-column label row.
+        header_lines: List[_VisualLine] = []
+        body_rows = ordered
+        if self._looks_like_compact_header(ordered[0]):
+            header_lines = [ordered[0]]
+            body_rows = ordered[1:]
+        else:
+            body_top_probe = min(line.y0 for line in ordered)
+            possible_headers = [
+                line
+                for line in all_visual_lines
+                if body_top_probe - 28.0 <= line.center_y < body_top_probe - 0.5
+                and self._looks_like_compact_header(line)
+            ]
+            if possible_headers:
+                header_lines = [max(possible_headers, key=lambda item: item.center_y)]
+
+        if not header_lines:
+            return None
+
+        # A compact first row by itself is not enough: ordinary short labels
+        # arranged in columns are common in indexes and navigation layouts.
+        # Prefer bold/larger headers; allow a very broad, deep grid as a strong
+        # geometric exception even when the PDF uses unstyled text.
+        broad_grid_evidence = len(body_rows) >= 8 and len(ordered[0].spans) >= 4
+        if not self._has_styled_header(header_lines, body_rows) and not broad_grid_evidence:
+            return None
+
+        body_top = min(line.y0 for line in body_rows)
+        body_bottom = max(line.y1 for line in body_rows)
+        columns = self._infer_columns(
+            [*header_lines, *body_rows], body_top, body_bottom
+        )
         if len(columns) < 2:
             return None
 
+        minimum_rows = 5 if len(columns) == 2 else 4
+        if len(body_rows) < minimum_rows:
+            return None
+
         populated_rows: List[_VisualLine] = []
-        for line in row_run:
+        column_hits = [0] * len(columns)
+        for line in body_rows:
             occupied = {
                 self._nearest_column(span.center_x, columns)
                 for span in line.spans
             }
             if len(occupied) >= 2:
                 populated_rows.append(line)
-        if len(populated_rows) < 3:
+                for column_index in occupied:
+                    column_hits[column_index] += 1
+
+        if len(populated_rows) < minimum_rows:
+            return None
+        if any(hit / len(populated_rows) < 0.50 for hit in column_hits):
             return None
 
-        # A generic (non-numeric) table can have a multi-line text header.
-        # Look immediately above the body for lines occupying at least two
-        # of the inferred columns. Only the last close, contiguous group is
-        # treated as the header; remote aligned page text is excluded.
-        possible_headers = [
-            line for line in all_visual_lines
-            if body_top - self.HEADER_LOOKBACK <= line.center_y < body_top
-            and len({
-                self._nearest_column(span.center_x, columns)
-                for span in line.spans
-            }) >= 2
-        ]
-        header_lines: List[_VisualLine] = []
-        if possible_headers:
-            possible_headers.sort(key=lambda item: item.center_y)
-            nearest_header = possible_headers[-1]
-            if body_top - nearest_header.center_y <= self.MAX_ROW_GAP * 1.5:
-                header_lines = [nearest_header]
-                for candidate in reversed(possible_headers[:-1]):
-                    if header_lines[0].center_y - candidate.center_y > 22.0:
-                        break
-                    header_lines.insert(0, candidate)
+        # Unusually irregular vertical spacing is more characteristic of
+        # independent text blocks than a table's repeated row structure.
+        centers = [line.center_y for line in populated_rows]
+        gaps = [second - first for first, second in zip(centers, centers[1:])]
+        if gaps:
+            typical_gap = float(median(gaps))
+            if typical_gap <= 0 or max(gaps) > typical_gap * 2.25:
+                return None
 
-        return self._assemble_candidate(
+        candidate = self._assemble_candidate(
             page=page,
             row_lines=populated_rows,
             columns=columns,
@@ -415,6 +1104,15 @@ class TextPositionTableDetector:
             text_blocks=text_blocks,
             numeric_mode=False,
         )
+        if candidate is None:
+            return None
+        if not self._generic_matrix_has_table_structure(
+            candidate.raw_table.get("extracted_data", []),
+            len(columns),
+            minimum_rows,
+        ):
+            return None
+        return candidate
 
     def _infer_columns(
         self,

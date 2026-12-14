@@ -79,6 +79,7 @@ class IngestionPipelineMixin:
                     batch_pdf_paths, batch_pdf_errors = self._convert_pdfs(
                         selected_pdfs, progress_callback=report_batch,
                         parser_config=parser_config, cancel_event=cancel_event,
+                        force_reparse=(mode == "parse"),
                     )
                 elif mode == "parse_and_embed" and len(selected_pdfs) == 1:
                     single_pdf = selected_pdfs[0]
@@ -368,7 +369,7 @@ class IngestionPipelineMixin:
                                 raise RuntimeError(batch_pdf_errors[key])
                             text_path = batch_pdf_paths.get(key) or self._convert_pdf(
                                 path, progress_callback=report, parser_config=parser_config,
-                                cancel_event=cancel_event,
+                                cancel_event=cancel_event, force_reparse=True,
                             )
                             _parser_values, _parser_cores, parser_hash = _normalise_parser_config(parser_config)
                             parsed_hash = _sha256_file_cancellable(text_path, cancel_event)

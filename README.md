@@ -1,53 +1,207 @@
-# ModelChat
-### Your documents. Your knowledge. Your AI.
+# ModelChat — First-Use Guide
 
-ModelChat is a personal AI workspace that combines local language models with your own document library. Chat with AI, organize your documents, and find information across your collected knowledge.
-<br><br>
-<img width="1878" height="1246" alt="grafik" src="https://github.com/user-attachments/assets/d0c82293-a959-443e-8d65-6c4cf678fb06" />
+ModelChat lets you chat with a local GGUF language model and, optionally, retrieve information from your own PDF and TXT documents. The language model, embedding model and documents are managed separately.
+
+This guide takes you from the first launch to your first question using your documents.
+
+<img width="1942" height="1254" alt="grafik" src="https://github.com/user-attachments/assets/73999004-3504-4cc4-bc10-62c23321e6a4" />
+<br>
+<img width="1968" height="1208" alt="grafik" src="https://github.com/user-attachments/assets/8397baeb-4469-4544-8137-2fa8a3d75582" />
 <br>
 
 
+*Overview: the Chat screen (left) and Knowledge window (right).*
 
-## What can you do?
+## 1. Prepare the ModelChat folder
 
-- **Chat with AI** – Run local GGUF language models and have conversations with them.
-- **Manage documents** – Import PDF and TXT files, organize them into libraries and topics.
-- **Search your knowledge** – Find relevant information in your documents using local embedding models and reranking.
-- **Ask questions about documents** – Get answers based on your own files.
-- **Read your files** – Open original PDFs and their parsed TXT versions directly from the library.
-- **Manage duplicates** – Files are identified by SHA-256, with options to overwrite or create a separate copy.
-- **Stay in control** – Monitor operations, warnings and errors, and cancel supported tasks.
+1. Create a folder wherever you want to keep ModelChat, for example `C:\ModelChat`.
+2. Copy `ModelChat.exe` into that folder.
+3. Create the following model folders:
 
-## Getting started
+```text
+C:\ModelChat\
+    ModelChat.exe
+    models\
+        llm\
+        embedder\
+```
 
-1. Start ModelChat.
-2. Select and load a GGUF chat model.
-3. Open **Knowledge** to create or select a library.
-4. Register and load an embedding model.
-5. Add PDF or TXT documents.
-6. Organize documents into topics.
-7. Enable Knowledge in Chat and start asking questions.
+These are suggested locations, not a requirement. You can store models elsewhere and select them with the **Browse** or **Open GGUF...** buttons.
 
-You can also use ordinary chat without enabling document retrieval.
+**Keep the GGUF model files outside the executable.** The one-file EXE does not contain your language, embedding or reranker models.
 
-## Local models
+## 2. Download your GGUF models
 
-ModelChat supports separate models for different tasks:
+Download the model files from a source you trust, such as the model author's Hugging Face repository. Check the model card and license before downloading.
 
-- **Chat model:** generates responses.
-- **Embedder:** converts documents and questions into searchable representations.
-- **Reranker:** improves the relevance of retrieved document passages.
+You need these model types:
 
-The models can be managed independently.
+| Model type | Purpose | Suggested folder |
+|---|---|---|
+| Chat / Instruct model | Generates the assistant's answers | `models\llm\` |
+| Embedding model | Converts document passages and questions into vectors for semantic search | `models\embedder\` |
+| Reranker *(optional)* | Reorders retrieved passages so the most relevant ones are considered first | `models\embedder\` |
 
-## Document management
+Use **GGUF** files for these models. An embedding model is not a chat model, and a reranker is not a replacement for an embedding model. Make sure the repository provides the correct model type and a GGUF version compatible with llama.cpp.
 
-Imported documents are mirrored into the local Knowledge storage. PDF parsing creates associated TXT and media files. Original imported files are kept separate from generated parser output.
+Example folder layout:
 
-The same document can belong to multiple topics without creating additional physical copies.
+```text
+C:\ModelChat\
+    ModelChat.exe
+    models\
+        llm\
+            your-chat-model.gguf
+        embedder\
+            your-embedding-model.gguf
+            your-reranker.gguf
+```
 
-## Privacy and control
+The filenames above are examples. Use the actual filenames you downloaded.
 
-ModelChat is designed around local models and local document storage. You control your models, libraries and imported documents.
+## 3. Start ModelChat and load the chat model
 
-**ModelChat – Your own AI. Your own knowledge. Your control.**
+1. Double-click `ModelChat.exe`.
+2. ModelChat starts its local web interface and opens it in your browser. Keep the application running while you use the browser interface.
+3. In the top-left area, click **Open GGUF...**.
+4. Select your chat / instruct model, for example the file in `models\llm\`.
+5. Wait until the model is loaded. The top-left status should no longer say **Model unloaded**.
+
+The chat model is responsible for writing the answer. It is separate from the embedding model used by Knowledge.
+
+## 4. Set up the embedding model
+
+Open **Knowledge** in the left sidebar. The Knowledge window contains the embedding model, optional reranker, selected files and library management sections.
+
+In the **Embedding model** section:
+
+1. Click **Browse** and select your embedding GGUF file.
+2. Click **Register GGUF** to register the embedding model. ModelChat uses this registration for its embedding database/library. Select the registered entry in the **Registered embedder** dropdown when needed.
+3. Load the embedding model with **Load-GPU** or **Load-CPU**. Use **Load-GPU** when you want embedding work on the GPU and sufficient GPU memory is available. Use **Load-CPU** when you prefer or need CPU processing.
+4. Check the status text below the controls. It should indicate that the embedding model is loaded.
+
+The embedding model must be available when you create embeddings for documents. It is also used for retrieval when you ask questions with Knowledge enabled.
+
+## 5. Configure the optional reranker
+
+A reranker is optional. You can complete your first import and chat without one.
+
+To use one:
+
+1. In **Optional reranker**, click **Browse** and select the reranker GGUF file.
+2. Click **Load-GPU** or **Load-CPU**.
+3. Enable **Use reranker when loaded**.
+
+The reranker does not replace the embedding model. It improves the ordering of candidate passages after the initial search.
+
+## 6. Choose a library and topic
+
+In **Library Management**:
+
+1. Select the library associated with your registered embedding model in the **Library** dropdown.
+2. Create a topic with **+ Topic** when you want to organize documents into a named group. For example, create `Project documentation` or `Research papers`.
+3. Keep the library root as the target when you do not need a topic, or select the topic where the imported documents should be organized.
+
+A library belongs to an embedding-model registration. When you use a different embedding model, select the library associated with that model rather than mixing embeddings from different models in one library.
+
+## 7. Add PDF or TXT documents
+
+In the **Selected files** section:
+
+1. Set **Target library** to the library you want to use.
+2. Set **Target topic** to the topic you selected or created. The library root is also available.
+3. Click **Add PDF/TXT files** to select individual files, or **Add folder** to add files from a folder. You can also drag PDF or TXT files into the table.
+4. Check the file list and make sure the intended files are present.
+
+ModelChat copies imported files into its own imports area. The original files are left untouched.
+
+The table displays processing information such as pages, progress, status, word count, images, drawings and formulas, where applicable.
+
+## 8. Parse and embed the documents
+
+For a first import, use **PARSE AND EMBED**.
+
+- **PARSE AND EMBED** — converts the selected PDF/TXT files into parsed text and then creates embeddings so the content can be searched. This is the recommended option for new documents.
+- **PARSE** — converts the selected files but does not complete the embedding step. The parsed content is not yet ready for semantic retrieval until it is embedded.
+- **EMBED** — creates embeddings from content that has already been parsed.
+
+The initial chunk settings are **Chunk size (characters): 1500** and **Overlap (characters): 150** in the shown interface. Leave these values unchanged for your first test; you can tune them later if you have a reason to do so.
+
+Click **PARSE AND EMBED** and let the job finish. Do not close ModelChat while the job is running. When processing is complete, the documents should appear in the library contents with their chunk counts.
+
+## 9. Enable Knowledge in Chat
+
+Return to the Chat screen using the close button in the Knowledge window.
+
+1. In the Knowledge area at the bottom of the left sidebar, turn **Knowledge** **On**.
+2. Select the same library you used when importing the documents.
+3. Expand the topic/file tree and select the topics or documents you want ModelChat to search. This lets you limit retrieval to relevant material.
+4. Start a **New chat** for your first test, or use an existing conversation.
+5. Ask a question that can be answered from the imported documents.
+
+Example:
+
+> Summarize the main points about [your subject] in the selected documents. Distinguish what the documents state from anything that is not covered.
+
+The **Generate 3 search questions first** option is available for questions that may benefit from several search formulations. Leave it unchecked for your first simple test.
+
+## 10. Review the retrieved snippets
+
+After the assistant answers, use **View retrieved snippets message** below the answer to inspect the passages that were retrieved for that response.
+
+Review whether:
+
+- the passages come from the documents you expected;
+- the passages actually relate to your question;
+- important parts of the source document are represented;
+- the answer is consistent with the retrieved text.
+
+If the snippets are irrelevant or missing, first check that Knowledge is On, the correct library is selected, the intended files are selected, and **PARSE AND EMBED** completed successfully. Then try a more specific question.
+
+## Quick checklist
+
+Before your first document-based chat, confirm the following:
+
+- [ ] The chat / instruct GGUF model is loaded in the top-left area.
+- [ ] An embedding GGUF is registered and loaded.
+- [ ] A library associated with that embedding model is selected.
+- [ ] Your PDF/TXT files were added to the intended library and topic.
+- [ ] **PARSE AND EMBED** completed successfully.
+- [ ] Knowledge is **On** in the Chat sidebar.
+- [ ] The correct library and documents are selected for retrieval.
+- [ ] You reviewed the retrieved snippets below the answer.
+
+## Troubleshooting
+
+**The chat says that no model is loaded.**
+
+Click **Open GGUF...** and load a chat / instruct GGUF model.
+
+**The embedding model is not loaded.**
+
+Check the selected GGUF path and use **Load-GPU** or **Load-CPU**. If GPU memory is insufficient, try **Load-CPU**.
+
+**The documents appear in the list, but Knowledge finds nothing.**
+
+Confirm that you used **PARSE AND EMBED**, that the job completed, that Knowledge is On, and that the correct library and documents are selected in the Chat sidebar.
+
+**A document is in the wrong topic or library.**
+
+Check **Target library** and **Target topic** before importing. The selected target controls where newly added files are organized.
+
+**The reranker is unavailable.**
+
+The reranker is optional. You can disable **Use reranker when loaded** and use the embedding model by itself.
+
+---
+
+## Model files and document files are separate
+
+Keep these roles in mind:
+
+- **Chat model:** writes the response.
+- **Embedding model:** makes document passages searchable and helps find passages relevant to a question.
+- **Reranker:** optionally improves the order of retrieved passages.
+- **Knowledge library:** stores the indexed document content and its organization into topics.
+
+Loading a chat model alone does not index your PDFs. Adding PDFs alone does not make them searchable. For document-based answers, the files must be parsed and embedded, and Knowledge must be enabled in Chat.

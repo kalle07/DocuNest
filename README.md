@@ -1,5 +1,6 @@
 
-# EXE install ONLY FOR WINDOWS 10+ and NVIDIA RTX GPU ... for now
+# EXE install ONLY FOR WINDOWS 10+ and NVIDIA RTX GPU ... for now (~500B)
+https://github.com/kalle07/DocuNest/releases/download/alpha-1/DocuNest-Setup-alpha-1.0.0.exe
 
 # ModelChat — First-Use Guide
 

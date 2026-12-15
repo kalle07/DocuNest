@@ -2,6 +2,7 @@
 # EXE install ONLY FOR WINDOWS 10+ and NVIDIA RTX GPU ... for now (~500B)
 https://github.com/kalle07/DocuNest/releases/download/alpha-1/DocuNest-Setup-alpha-1.0.0.exe
 
+The ‘Code’ also focuses on Windows – sorry, those days of it being exclusively for Linux are over ^^ Just joking, but if I don’t have it, I’m not going to promote it either.<br>
 # DocuNest — First-Use Guide
 
 DocuNest lets you chat with a local GGUF language model and, optionally, retrieve information from your own PDF and TXT documents. The language model, embedding model and documents are managed separately.

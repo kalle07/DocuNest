@@ -15,7 +15,7 @@ This guide takes you from the first launch to your first question using your doc
 
 # 0. semi automatic model download - simple start the APP
 
-<img width="765" height="1227" alt="grafik" src="https://github.com/user-attachments/assets/3bd91d15-abe5-4340-9f6c-1fe40050d6d6" />
+<img width="512" height="821" alt="grafik" src="https://github.com/user-attachments/assets/3bd91d15-abe5-4340-9f6c-1fe40050d6d6" />
 <br>
 <br>
 If you’d prefer to do it manually, follow steps 1–2.

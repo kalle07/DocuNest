@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark light">
   <title>Local GGUF Chat</title>
-  <link rel="stylesheet" href="/static/style.css?v=58">
+  <link rel="stylesheet" href="/static/style.css?v=60">
 
   <script>
     window.MathJax = {
@@ -28,19 +28,21 @@
   <script defer src="https://cdn.jsdelivr.net/npm/highlight.js@11.11.1/lib/highlight.min.js"></script>
   <!-- Ordered classic-script feature modules share the legacy app scope; bootstrap loads last. -->
   <script defer src="/static/js/app-operations.js?v=3"></script>
-  <script defer src="/static/js/app-state.js?v=5"></script>
+  <script defer src="/static/js/app-knowledge-library-sync.js?v=1"></script>
+  <script defer src="/static/js/app-state.js?v=6"></script>
   <script defer src="/static/js/app-markdown.js?v=1"></script>
   <script defer src="/static/js/app-messages.js?v=1"></script>
-  <script defer src="/static/js/app-library.js?v=1"></script>
-  <script defer src="/static/js/app-chat.js?v=1"></script>
-  <script defer src="/static/js/app-knowledge-tree.js?v=6"></script>
-  <script defer src="/static/js/app-knowledge-ingestion.js?v=8"></script>
+  <script defer src="/static/js/app-library.js?v=2"></script>
+  <script defer src="/static/js/app-chat.js?v=3"></script>
+  <script defer src="/static/js/app-knowledge-tree.js?v=9"></script>
+  <script defer src="/static/js/app-knowledge-ingestion.js?v=9"></script>
   <script defer src="/static/js/app-knowledge-registry.js?v=3"></script>
   <script defer src="/static/js/app-knowledge-events.js?v=3"></script>
-  <script defer src="/static/js/app-model.js?v=1"></script>
+  <script defer src="/static/js/app-model.js?v=2"></script>
   <script defer src="/static/js/app-bootstrap.js?v=2"></script>
 </head>
 <body>
+  <div id="app-toast" class="app-toast" role="status" aria-live="polite" hidden></div>
   <div class="app-shell">
     <header class="topbar">
       <div class="brand">

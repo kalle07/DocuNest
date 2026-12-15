@@ -558,6 +558,18 @@ async function deleteFolder(folderId) {
  */
 async function transferLibraryItem(kind, itemId, targetFolderId, copy) {
   const itemLabel = kind === 'folder' ? 'topic' : 'chat';
+  const movingActiveChat = !copy && kind === 'chat' && itemId === sessionId;
+  const sourceFolder = kind === 'folder' ? findFolder(itemId) : null;
+  const activeChatInCopiedFolder = copy && kind === 'folder'
+    && Boolean(sourceFolder && folderContainsChat(sourceFolder, sessionId));
+  const syncingActiveChat = (kind === 'chat' && itemId === sessionId)
+    || activeChatInCopiedFolder;
+  if (syncingActiveChat && knowledgeChatState && typeof saveKnowledgeChatSettings === 'function') {
+    // Persist the active chat before moving/copying its source context. This
+    // guarantees that the destination or copied folder receives the latest
+    // shared settings rather than an older compatibility snapshot.
+    await saveKnowledgeChatSettings({strict: true});
+  }
   const response = await fetch('/api/library/transfer', {
     method: 'POST',
     headers: {'Content-Type': 'application/json'},
@@ -574,6 +586,12 @@ async function transferLibraryItem(kind, itemId, targetFolderId, copy) {
     if (copiedFolder?.id) collapsedFolders.delete(copiedFolder.id);
   }
   await refreshChatLibrary();
+  if (movingActiveChat && typeof loadKnowledgeChatState === 'function') {
+    // The active chat now resolves either a private context or the destination
+    // topic context. Refresh its controls immediately so stale checkboxes cannot
+    // overwrite the newly inherited shared settings on the next edit.
+    await loadKnowledgeChatState();
+  }
   const destination = targetFolderId ? findFolder(targetFolderId)?.name || 'topic' : 'root';
   runtimeElement.textContent = `${copy ? 'Copied' : 'Moved'} ${itemLabel} ${copy ? 'to' : 'into'} ${destination}.`;
 }

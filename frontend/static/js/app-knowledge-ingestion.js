@@ -1642,6 +1642,7 @@ async function startKnowledgeIngestion(mode) {
 
 // Library Management has its own scope; browsing it does not change the active chat.
 knowledgeManagerLibrarySelect?.addEventListener('change', async () => {
+  knowledgeManagerLibraryUserSelected = true;
   knowledgeManagerLibraryId = knowledgeManagerLibrarySelect.value;
   setKnowledgeManagerTopicTarget('');
   try {

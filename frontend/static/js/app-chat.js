@@ -9,6 +9,61 @@
 
 const CHAT_OPERATION_SCOPE = 'chat-generation';
 
+let appToastTimeoutId = null;
+
+/** Show a brief, accessible application notice without replacing chat status. */
+function showAppToast(message, durationMs = 5200, variant = 'info') {
+  const toast = document.getElementById('app-toast');
+  if (!toast) return;
+  if (appToastTimeoutId !== null) window.clearTimeout(appToastTimeoutId);
+  toast.textContent = String(message || '');
+  toast.classList.toggle('app-toast--model-switch', variant === 'model-switch');
+  toast.hidden = !toast.textContent;
+  if (!toast.hidden) {
+    appToastTimeoutId = window.setTimeout(() => {
+      toast.hidden = true;
+      toast.textContent = '';
+      toast.classList.remove('app-toast--model-switch');
+      appToastTimeoutId = null;
+    }, Math.max(1000, Number(durationMs) || 5200));
+  }
+}
+
+/**
+ * Check whether this chat's first retrieval needs a different embedder.
+ * The check is read-only and runs before /api/chat starts its blocking load.
+ */
+async function preflightChatRetrievalEmbedder(operation, chatId) {
+  const operationCoordinator = window.operationCoordinator;
+  const url = `/api/chat/retrieval-preflight?session_id=${encodeURIComponent(chatId)}`;
+  try {
+    const {response, stale} = await operationCoordinator.request(
+      operation, url, {method: 'POST'}
+    );
+    if (stale || chatId !== sessionId) return {stale: true, checked: false};
+    if (!response.ok) {
+      let detail = `Request failed (${response.status}).`;
+      try { detail = (await response.json()).detail || detail; } catch (_) { /* keep default */ }
+      throw new Error(detail);
+    }
+    const result = await response.json();
+    if (result.embedder_load_required) {
+      const modelName = String(result.embedder_name || 'selected library embedder').trim();
+      showAppToast(
+        `Embedder needs to load${modelName ? ` · ${modelName}` : ''}`,
+        7000,
+        'model-switch',
+      );
+    }
+    return {stale: false, checked: true, noticeShown: Boolean(result.embedder_load_required)};
+  } catch (error) {
+    // Preflight must not prevent chat generation. The SSE flag remains as a
+    // fallback in case the lightweight status request itself failed.
+    console.warn('Could not preflight the chat retrieval embedder:', error);
+    return {stale: false, checked: false, noticeShown: false};
+  }
+}
+
 /**
  * Formats a token count for compact display.
  *
@@ -205,7 +260,7 @@ function reindexMessages() {
 function formatKnowledgeRetrievalStatus(diagnostics) {
   if (!diagnostics || typeof diagnostics !== 'object') return '';
   const state = diagnostics.state || 'unknown';
-  if (state === 'disabled') return 'Knowledge: disabled for this chat; BGE-M3 and reranker were not run.';
+  if (state === 'disabled') return 'Knowledge: disabled for this chat; embedding model and reranker were not run.';
   if (state === 'previous_turn_passages_included') {
     const count = Number(diagnostics.source_count || 0);
     return String(diagnostics.message || `Knowledge is off; ${count} passage(s) retrieved in earlier turns remain in this conversation. No new search was run.`);
@@ -214,7 +269,7 @@ function formatKnowledgeRetrievalStatus(diagnostics) {
     return String(diagnostics.message || 'Knowledge: reusing previously retrieved passages; no new search was run.');
   }
   if (state === 'no_selected_profiles') {
-    return 'Knowledge: enabled, but no ready document profiles are selected; BGE-M3 and reranker were not run.';
+    return 'Knowledge: enabled, but no ready document profiles are selected; embedding model and reranker were not run.';
   }
   if (state === 'not_configured') return 'Knowledge: retrieval service is unavailable.';
 
@@ -224,19 +279,20 @@ function formatKnowledgeRetrievalStatus(diagnostics) {
   const sourceCount = Number(diagnostics.source_count || 0);
   const rerankerState = diagnostics.reranker_state || 'not_run';
   const queryLabel = `${queryCount} ${queryCount === 1 ? 'query' : 'queries'}`;
+  const embedderName = String(diagnostics.embedder_name || 'Embedding model').trim();
   const rerankerText = rerankerState === 'used'
     ? 'reranker used'
     : (rerankerState === 'not_loaded'
       ? 'reranker requested but not loaded; vector ranking used'
       : (rerankerState === 'disabled' ? 'reranker disabled' : 'reranker not run (no candidates)'));
   if (state === 'no_matches') {
-    return `Knowledge: BGE-M3 embedded ${queryLabel}; searched ${profileCount} profile(s), found no passages; ${rerankerText}.`;
+    return `Knowledge: ${embedderName} embedded ${queryLabel}; searched ${profileCount} profile(s), found no passages; ${rerankerText}.`;
   }
   if (state === 'stale_results') {
     return `Knowledge: searched ${profileCount} profile(s), but their results became unavailable before use.`;
   }
   if (state === 'retrieved') {
-    return `Knowledge: BGE-M3 embedded ${queryLabel}; searched ${profileCount} profile(s), ${candidateCount} candidates; ${rerankerText}; ${sourceCount} snippet(s) attached.`;
+    return `Knowledge: ${embedderName} embedded ${queryLabel}; searched ${profileCount} profile(s), ${candidateCount} candidates; ${rerankerText}; ${sourceCount} snippet(s) attached.`;
   }
   return String(diagnostics.message || 'Knowledge retrieval did not run.');
 }
@@ -252,7 +308,7 @@ function formatKnowledgeRetrievalStatus(diagnostics) {
 async function consumeGenerationStream(
   response,
   assistantMessage,
-  {operation = null, chatId = sessionId} = {}
+  {operation = null, chatId = sessionId, embedderNoticeShown = false} = {}
 ) {
   const operationCoordinator = window.operationCoordinator;
   const isCurrent = () => (
@@ -317,6 +373,9 @@ async function consumeGenerationStream(
 
         const event = JSON.parse(data);
         if (event.type === 'start') {
+          if (event.embedder_load_required && !embedderNoticeShown) {
+            showAppToast('Embedder needs to load for this retrieval context.', 7000, 'model-switch');
+          }
           setMessageSources(assistantMessage, event.sources || [], event.source_info || event.knowledge || null);
           knowledgeStatusText = formatKnowledgeRetrievalStatus(event.knowledge);
           lastKnowledgeRetrievalStatus = knowledgeStatusText;
@@ -528,6 +587,10 @@ async function submitChatMessage(messageText, knowledgeQueries) {
     if (operation.cancelRequested || targetChatId !== sessionId) {
       throw new DOMException('The operation was cancelled.', 'AbortError');
     }
+    const embedderPreflight = await preflightChatRetrievalEmbedder(operation, targetChatId);
+    if (embedderPreflight.stale || operation.cancelRequested || targetChatId !== sessionId) {
+      throw new DOMException('The operation was cancelled.', 'AbortError');
+    }
 
     const payload = {session_id: targetChatId, message: messageText};
     if (Array.isArray(knowledgeQueries) && knowledgeQueries.length) {
@@ -550,6 +613,7 @@ async function submitChatMessage(messageText, knowledgeQueries) {
     const streamResult = await consumeGenerationStream(response, assistantMessage, {
       operation,
       chatId: targetChatId,
+      embedderNoticeShown: embedderPreflight.noticeShown,
     });
     if (streamResult?.stale) return;
   } catch (error) {
@@ -1041,7 +1105,12 @@ async function sendMessageFromBubble(message, editedContent = message.text) {
     }
 
     await persistSystemPrompt();
+    await saveKnowledgeChatSettings({strict: true});
     if (operation.cancelRequested || targetChatId !== sessionId) {
+      throw new DOMException('The operation was cancelled.', 'AbortError');
+    }
+    const embedderPreflight = await preflightChatRetrievalEmbedder(operation, targetChatId);
+    if (embedderPreflight.stale || operation.cancelRequested || targetChatId !== sessionId) {
       throw new DOMException('The operation was cancelled.', 'AbortError');
     }
     const {response, stale} = await operationCoordinator.request(
@@ -1089,6 +1158,7 @@ async function sendMessageFromBubble(message, editedContent = message.text) {
     await consumeGenerationStream(response, assistantMessage, {
       operation,
       chatId: targetChatId,
+      embedderNoticeShown: embedderPreflight.noticeShown,
     });
   } catch (error) {
     if (assistantMessage) assistantMessage.row.remove();

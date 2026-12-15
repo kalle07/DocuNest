@@ -303,11 +303,14 @@ let knowledgeEmbedders = []; // Registered GGUF embedding models
 let knowledgeWizardNewFilePaths = [];
 let knowledgeTree = null; // Active chat library tree
 let knowledgeManagerTree = null; // Independently selected management library tree
+const knowledgeManagerTreeRequestGate = createKnowledgeManagerTreeRequestGate();
 // Expansion state is independent for the sidebar and Library Management tree.
 // Topic trees default to expanded; only explicit collapses are stored here.
 const collapsedKnowledgeTopics = { chat: new Set(), manager: new Set() };
 const knowledgeTreeFilters = { chat: '', manager: '' };
 let knowledgeManagerLibraryId = 'default';
+// Before the user explicitly chooses a management library, follow the active chat library.
+let knowledgeManagerLibraryUserSelected = false;
 let knowledgeManagerTopicId = '';
 let ingestKnowledgeTree = null;
 let knowledgeChatState = null;

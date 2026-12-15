@@ -12,9 +12,9 @@ const DEFAULT_KNOWLEDGE_RERANKER = 'models/embedder/bge-reranker-v2-m3-FP16.gguf
 const MODEL_OPERATION_SCOPE = 'model.lifecycle';
 
 openKnowledgeButton?.addEventListener('click', async () => {
+  if (!knowledgeDialog.open) knowledgeDialog.showModal();
   try {
     await loadKnowledgeManager();
-    if (!knowledgeDialog.open) knowledgeDialog.showModal();
   } catch (error) {
     runtimeElement.textContent = error.message || String(error);
   }

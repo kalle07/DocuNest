@@ -215,6 +215,10 @@ async function knowledgeApi(url, options = {}) {
  */
 async function saveKnowledgeChatSettings({strict = false} = {}) {
   if (!knowledgeChatState) return;
+  // Capture the owner before queueing. Chat navigation can happen while an
+  // earlier save is waiting behind knowledgeSaveChain; using the live
+  // sessionId inside that callback would apply the old snapshot to the new chat.
+  const targetChatId = sessionId;
   const snapshot = JSON.parse(JSON.stringify(knowledgeChatState));
   // A fast library switch can leave an older profile snapshot queued behind
   // the latest library ID. Persist only profiles actually exposed by the
@@ -245,7 +249,7 @@ async function saveKnowledgeChatSettings({strict = false} = {}) {
   // Recover the chain after a failed save so one transient API error cannot
   // permanently prevent later checkbox/settings changes from being persisted.
   const operation = knowledgeSaveChain.catch(() => {}).then(async () => {
-    const saved = await knowledgeApi(`/api/knowledge/chat/${encodeURIComponent(sessionId)}`, {
+    const saved = await knowledgeApi(`/api/knowledge/chat/${encodeURIComponent(targetChatId)}`, {
       method: 'PUT', body: JSON.stringify(snapshot)
     });
     const ignoredForeign = Number(saved.ignored_foreign_profiles || 0);
@@ -1275,12 +1279,57 @@ async function loadKnowledgeTree(libraryId) {
  * @throws {Error} If the operation cannot complete.
  */
 async function loadKnowledgeManagerTree(libraryId = knowledgeManagerLibraryId) {
-  if (!libraryId) return;
+  if (!libraryId) return false;
+  const requestId = knowledgeManagerTreeRequestGate.begin();
+  const tree = await knowledgeApi(`/api/knowledge/libraries/${encodeURIComponent(libraryId)}/tree`);
+
+  // Tree requests can overlap during startup and model activation. Only the
+  // newest request may replace the visible manager tree.
+  if (!knowledgeManagerTreeRequestGate.isCurrent(requestId)) return false;
+
   knowledgeManagerLibraryId = libraryId;
-  knowledgeManagerTree = await knowledgeApi(`/api/knowledge/libraries/${encodeURIComponent(libraryId)}/tree`);
+  knowledgeManagerTree = tree;
   pruneDeletedKnowledgeTopicSelections(knowledgeManagerTree, libraryId);
   renderKnowledgeManagerTopicOptions();
   renderKnowledgeTree();
+  return true;
+}
+
+/**
+ * Keeps Library Management synchronized with the active chat library unless
+ * the user has explicitly selected a different management library.
+ *
+ * @param {Object} [status] - Latest Knowledge status payload.
+ * @param {Object} [options] - Synchronization options.
+ * @param {boolean} [options.force=false] - Reload the tree even when its ID matches.
+ * @returns {Promise<boolean>} Whether a tree load was requested and committed.
+ */
+async function syncKnowledgeManagerTreeToPreferredLibrary(
+  status = window.latestKnowledgeStatus || {},
+  {force = false} = {},
+) {
+  const targetLibraryId = resolveKnowledgeManagerLibraryTarget({
+    libraries: knowledgeLibraries,
+    chatLibraryId: knowledgeChatState?.library_id || '',
+    activeLibraryId: status.active_library_id || '',
+    managerLibraryId: knowledgeManagerLibraryId,
+    managerLibraryUserSelected: knowledgeManagerLibraryUserSelected,
+  });
+  if (!targetLibraryId) return false;
+
+  if (targetLibraryId !== knowledgeManagerLibraryId) {
+    setKnowledgeManagerTopicTarget('');
+  }
+  knowledgeManagerLibraryId = targetLibraryId;
+  if (knowledgeManagerLibrarySelect && knowledgeManagerLibrarySelect.value !== targetLibraryId) {
+    knowledgeManagerLibrarySelect.value = targetLibraryId;
+  }
+
+  const currentTreeLibraryId = knowledgeManagerTree?.library?.id || '';
+  if (!shouldRefreshKnowledgeManagerTree(targetLibraryId, currentTreeLibraryId, force)) {
+    return false;
+  }
+  return loadKnowledgeManagerTree(targetLibraryId);
 }
 
 /**
@@ -1380,6 +1429,10 @@ async function loadKnowledgeChatState() {
     renderIngestTopicOptions(ingestKnowledgeTree);
   }
   await loadSystemPrompt();
+  // Chat state is the most authoritative initial source for the preferred
+  // library. Refresh Library Management after it has been resolved, not only
+  // when the Knowledge dialog happens to be open.
+  await syncKnowledgeManagerTreeToPreferredLibrary(window.latestKnowledgeStatus || {});
 }
 
 /**
@@ -1446,6 +1499,18 @@ async function refreshKnowledgeStatus() {
     }
     knowledgeManagerLibraryId = knowledgeManagerLibrarySelect?.value || fallback;
   }
+
+  // Keep the manager tree synchronized even while the dialog is closed. This
+  // is important on first startup: Chat may finish resolving its library before
+  // the user opens Knowledge. An explicit manager-library choice still wins.
+  try {
+    await syncKnowledgeManagerTreeToPreferredLibrary(status);
+  } catch (error) {
+    if (knowledgeJobStatus) {
+      knowledgeJobStatus.textContent = `Library contents refresh failed: ${error.message || error}`;
+    }
+  }
+
   updateKnowledgeModeButtons();
   if (typeof updateQueryExpansionHint === 'function') updateQueryExpansionHint(status);
   const startupPending = [embedderStartup.status, rerankerStartup.status]
@@ -1471,11 +1536,8 @@ async function refreshKnowledgeStatus() {
 async function loadKnowledgeManager() {
   await refreshKnowledgeStatus();
   await loadKnowledgeChatState();
-  const requestedManagerLibrary = knowledgeLibraries.some(item => item.id === knowledgeManagerLibraryId)
-    ? knowledgeManagerLibraryId
-    : (knowledgeLibraries.some(item => item.id === knowledgeChatState.library_id)
-      ? knowledgeChatState.library_id : (knowledgeLibraries[0]?.id || 'default'));
-  knowledgeManagerLibrarySelect.value = requestedManagerLibrary;
-  await loadKnowledgeManagerTree(requestedManagerLibrary);
+  // Force one fresh read on each explicit open so files added while the
+  // dialog was closed are visible immediately.
+  await syncKnowledgeManagerTreeToPreferredLibrary(window.latestKnowledgeStatus || {}, {force: true});
 }
 

@@ -234,3 +234,34 @@ button { cursor: pointer; }
   .token-stats { justify-content: center; gap: 4px 12px; }
 }
 
+
+/* Brief, self-closing feedback when a retrieval context requires a new embedder. */
+.app-toast {
+  position: fixed;
+  z-index: 1200;
+  top: 16px;
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: min(520px, calc(100vw - 32px));
+  padding: 10px 15px;
+  border: 1px solid var(--border, #46505e);
+  border-radius: 10px;
+  background: var(--panel, #202630);
+  color: var(--text, #e7ecf3);
+  box-shadow: 0 8px 28px rgb(0 0 0 / 28%);
+  font-size: 13px;
+  line-height: 1.4;
+  pointer-events: none;
+  font-weight: 600;
+}
+
+.app-toast--model-switch {
+  border-color: var(--accent-strong);
+  border-left: 4px solid var(--accent-strong);
+  background: var(--panel-soft, var(--panel));
+  box-shadow: 0 10px 32px rgb(0 0 0 / 36%);
+}
+
+.app-toast[hidden] {
+  display: none;
+}

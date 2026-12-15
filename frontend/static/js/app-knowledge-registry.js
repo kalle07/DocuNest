@@ -52,10 +52,10 @@ function refreshKnowledgeEmbedderControls(status = {}) {
     }
     if (knowledgeEmbedderDetails) {
       const dimension = selected.embedding_dimension || selected.metadata_embedding_length || 'not detected';
+      const filename = String(selected.model_path || '').split(/[\\/]/).pop() || '—';
       knowledgeEmbedderDetails.textContent = [
         `Model: ${selected.model_name}`,
-        `SHA-256: ${selected.file_sha256 || '—'}`,
-        `Configuration SHA-256: ${selected.config_sha256 || '—'}`,
+        `Filename: ${filename}`,
         `Dimensions: ${dimension}`,
         `Database: ${selected.database_name || '—'}`,
         `Location: ${selected.model_path || '—'}`,
@@ -107,7 +107,7 @@ async function registerCurrentKnowledgeEmbedder() {
   refreshKnowledgeEmbedderControls();
 
   const registrationWarnings = [];
-  if (result.warning) registrationWarnings.push(`SHA-256 cache warning: ${result.warning}`);
+  if (result.warning) registrationWarnings.push(`Registration warning: ${result.warning}`);
   try {
     await refreshKnowledgeStatus();
   } catch (error) {
@@ -142,7 +142,7 @@ async function registerCurrentKnowledgeEmbedder() {
       registrationWarnings.push(`Initial library assignment is pending: ${error.message || error}`);
     }
   }
-  knowledgeEmbedderStatus.textContent = `Registered: ${result.embedder.model_name} · SHA-256 verified`
+  knowledgeEmbedderStatus.textContent = `Registered: ${result.embedder.model_name} · filename-based identity`
     + (registrationWarnings.length ? ` · Warning: ${registrationWarnings.join(' · ')}` : '');
   return result.embedder;
 }
@@ -813,7 +813,7 @@ async function registerKnowledgeEmbedderFromBrowse() {
     return null;
   }
 
-  const message = `Registered: ${embedder.model_name} · SHA-256 verified · Not loaded. `
+  const message = `Registered: ${embedder.model_name} · filename-based identity · Not loaded. `
     + 'Use LOAD-GPU or Load-CPU to activate this embedder.';
   knowledgeEmbedderStatus.textContent = message;
   appendKnowledgeActivityLog('info', 'EMBEDDER', message);

@@ -13,7 +13,12 @@ This guide takes you from the first launch to your first question using your doc
 <br>
 
 
-*Overview: the Chat screen (left) and Knowledge window (right).*
+# 0. semi automatic model download - simple start the APP
+
+<img width="765" height="1227" alt="grafik" src="https://github.com/user-attachments/assets/3bd91d15-abe5-4340-9f6c-1fe40050d6d6" />
+<br>
+<br>
+If you’d prefer to do it manually, follow steps 1–2.
 
 ## 1. Prepare the ModelChat folder
 
@@ -62,7 +67,7 @@ C:\ModelChat\
 
 The filenames above are examples. Use the actual filenames you downloaded.
 
-## 3. Start ModelChat and load the chat model
+## 3. Start ModelChat and load the chat model (first starts automatic)
 
 1. Double-click `ModelChat.exe`.
 2. ModelChat starts its local web interface and opens it in your browser. Keep the application running while you use the browser interface.
@@ -72,7 +77,7 @@ The filenames above are examples. Use the actual filenames you downloaded.
 
 The chat model is responsible for writing the answer. It is separate from the embedding model used by Knowledge.
 
-## 4. Set up the embedding model
+## 4. Set up the embedding model (bge-m3 register automatic)
 
 Open **Knowledge** in the left sidebar. The Knowledge window contains the embedding model, optional reranker, selected files and library management sections.
 
@@ -85,7 +90,7 @@ In the **Embedding model** section:
 
 The embedding model must be available when you create embeddings for documents. It is also used for retrieval when you ask questions with Knowledge enabled.
 
-## 5. Configure the optional reranker
+## 5. Configure the optional reranker (automatic enabled for bge)
 
 A reranker is optional. You can complete your first import and chat without one.
 

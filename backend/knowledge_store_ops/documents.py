@@ -33,6 +33,22 @@ class DocumentOperations:
             ).fetchall()
         return [dict(row) for row in rows]
 
+    def list_referenced_import_source_paths(self) -> set[str]:
+        """Return source and parsed-text paths still referenced by a library.
+
+        Legacy import indexing must not resurrect source identities belonging
+        only to documents that have already been removed from every library.
+        """
+        with self._connection() as connection:
+            rows = connection.execute(
+                "SELECT DISTINCT d.source_path AS path FROM documents d "
+                "JOIN library_documents ld ON ld.document_id=d.id "
+                "UNION SELECT DISTINCT d.text_path AS path FROM documents d "
+                "JOIN library_documents ld ON ld.document_id=d.id "
+                "WHERE d.text_path IS NOT NULL AND d.text_path<>''"
+            ).fetchall()
+        return {str(Path(row["path"]).expanduser().resolve()) for row in rows if row["path"]}
+
     def upsert_imported_source(
         self, path: str, sha256: str, source_type: str, file_size: int,
         modified_ns: int, original_path: str | None = None,
@@ -233,6 +249,17 @@ class DocumentOperations:
                 "DELETE FROM chat_knowledge_selection WHERE item_type='document' AND item_id=?",
                 (document_id,),
             )
+            connection.execute(
+                "DELETE FROM retrieval_context_selection WHERE item_type='document' AND item_id=?",
+                (document_id,),
+            )
+            for source_path in {str(document["source_path"] or ""), str(document["text_path"] or "")}:
+                if source_path:
+                    connection.execute(
+                        "DELETE FROM imported_sources WHERE path=? AND NOT EXISTS ("
+                        "SELECT 1 FROM documents WHERE id<>? AND (source_path=? OR text_path=?))",
+                        (source_path, document_id, source_path, source_path),
+                    )
             connection.execute("DELETE FROM documents WHERE id=?", (document_id,))
             return {"removed_from_library": True, "removed_from_topic": bool(source_topic_id),
                     "document_deleted": True, "active_index_version": document["active_index_version"]}

@@ -249,13 +249,88 @@ class RetrievalPipelineMixin:
         }
 
 
+    def _chat_embedder_load_state(
+        self, config: dict[str, Any], documents: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        """Describe whether a chat's selected library needs a different embedder.
+
+        This method is deliberately read-only: it never activates a library or
+        loads a native model. The browser uses it as a preflight before starting
+        retrieval so the notice is visible while the model transition happens.
+        """
+        base = {
+            "embedder_load_required": False,
+            "embedder_name": None,
+            "library_id": str(config.get("library_id") or "") or None,
+            "has_selected_documents": bool(documents),
+        }
+        if not config.get("enabled") or not documents or not getattr(self, "registry_enabled", False):
+            return base
+
+        library_id = str(config.get("library_id") or "")
+        library = self.store.get_library(library_id) if library_id else None
+        target_embedder_id = str((library or {}).get("embedder_id") or "")
+        if not target_embedder_id:
+            return base
+
+        registered = self.store.get_embedder(target_embedder_id)
+        target_name = str((registered or {}).get("model_name") or "").strip() or None
+        base.update({
+            "embedder_load_required": bool(
+                target_embedder_id != str(getattr(self, "active_embedder_id", None) or "")
+                or getattr(self, "embedder", None) is None
+                or str(getattr(self, "embedder_identity", "") or "") != target_embedder_id
+            ),
+            "embedder_id": target_embedder_id,
+            "embedder_name": target_name,
+        })
+        return base
+
+    def get_chat_retrieval_preflight(self, chat_id: str) -> dict[str, Any]:
+        """Return the read-only embedder preflight for the chat's current context."""
+        config, documents = self.store.resolve_chat_documents(chat_id)
+        state = self._chat_embedder_load_state(config, documents)
+        state["retrieval_enabled"] = bool(config.get("enabled"))
+        state["selected_document_count"] = len(documents)
+        return state
+
+    def _active_embedder_display_name(self) -> str | None:
+        """Return the registered name for the native embedder actually loaded."""
+        if getattr(self, "registry_enabled", False):
+            active_id = str(getattr(self, "active_embedder_id", None) or "")
+            if active_id:
+                try:
+                    record = self.store.get_embedder(active_id)
+                except Exception:
+                    # Diagnostics must never turn a completed retrieval into a failure.
+                    record = None
+                if record:
+                    name = str(record.get("model_name") or "").strip()
+                    if name:
+                        return name
+                    model_path = str(record.get("model_path") or "").strip()
+                    if model_path:
+                        return Path(model_path).name
+
+        loaded_path = str(getattr(self, "embedder_path", None) or "").strip()
+        if loaded_path:
+            display_name = getattr(self, "_knowledge_model_display_name", None)
+            if callable(display_name):
+                try:
+                    name = str(display_name(loaded_path) or "").strip()
+                    if name:
+                        return name
+                except Exception:
+                    pass
+            return Path(loaded_path).name
+        return None
+
     def retrieve_for_chat(self, chat_id: str, query: str,
                           search_queries: list[str] | None = None,
                           cancel_event: threading.Event | None = None) -> dict[str, Any]:
-        if getattr(self, "registry_enabled", False):
-            config = self.get_chat_settings(chat_id)
-            if config.get("library_id"):
-                self.ensure_library_active(str(config["library_id"]))
+        # Resolve the shared retrieval context before deciding which native
+        # embedder/vector database is needed. This is the single point where a
+        # standalone chat or topic context becomes an actual retrieval target.
         config, documents = self.store.resolve_chat_documents(chat_id)
         if not config.get("enabled"):
             return {
@@ -275,10 +350,17 @@ class RetrievalPipelineMixin:
                     "source_count": 0, "reranker_state": "not_run",
                 },
             }
+
+        embedder_state = self._chat_embedder_load_state(config, documents)
+        embedder_load_required = bool(embedder_state.get("embedder_load_required"))
+        if getattr(self, "registry_enabled", False):
+            library_id = str(config.get("library_id") or "")
+            if library_id:
+                self.ensure_library_active(library_id)
+
         # Ordinary Q/A searches with the latest user request. When the user
-        # explicitly submits generated search questions, those three reviewed
-        # questions are the retrieval targets for this turn; the original user
-        # message remains unchanged in chat history and is used to generate them.
+        # explicitly submits generated search questions, those reviewed
+        # questions are the retrieval targets for this turn.
         retrieval_inputs = search_queries if search_queries else [query]
         queries: list[str] = []
         seen_queries: set[str] = set()
@@ -288,11 +370,21 @@ class RetrievalPipelineMixin:
             if clean_item and normalized not in seen_queries:
                 seen_queries.add(normalized)
                 queries.append(clean_item)
-        return self.retrieve_multi_query(
+        result = self.retrieve_multi_query(
             queries, rerank_query=query, library_id=config["library_id"], document_ids=documents,
             candidate_count=config["candidate_count"], result_count=config["result_count"],
             use_reranker=config["use_reranker"], chat_id=chat_id, cancel_event=cancel_event,
         )
+        result["embedder_load_required"] = embedder_load_required
+        result["retrieval_context"] = config.get("context")
+        diagnostics = result.get("diagnostics")
+        if isinstance(diagnostics, dict) and int(diagnostics.get("embedder_query_count") or 0) > 0:
+            # Report the model that actually produced the query vectors, not a
+            # hard-coded/default model name or the model expected before switch.
+            actual_name = self._active_embedder_display_name()
+            if actual_name:
+                diagnostics["embedder_name"] = actual_name
+        return result
 
 
     def retrieve_for_api(

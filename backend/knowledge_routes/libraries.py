@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
@@ -91,7 +92,7 @@ def knowledge_create_library(body: KnowledgeLibraryRequest, request: Request) ->
                 "embedder_id": service.active_embedder_id,
                 "embedder_name": embedder.get("model_name"),
                 "model_path": service.embedder_path,
-                "sha256": embedder.get("file_sha256"),
+                "model_filename": Path(str(embedder.get("model_path") or "")).name,
                 "database_path": str(service.vector_path),
                 "embedding_dimension": service.embedder_dimension,
                 "gpu_layers": service.embedder_gpu_layers,

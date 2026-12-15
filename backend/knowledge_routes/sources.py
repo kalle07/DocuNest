@@ -42,9 +42,13 @@ def _native_knowledge_dialog(kind: str) -> Any:
     root = tk.Tk()
     root.withdraw()
     try:
+        # Give every native picker an explicit Tk owner. The model picker already
+        # did this; PDF and folder pickers must do the same so Windows restores
+        # focus to the correct application after the Explorer dialog closes.
         root.attributes("-topmost", True)
+        root.update_idletasks()
+
         if kind == "embedder" or kind == "reranker":
-            root.update_idletasks()
             value = filedialog.askopenfilename(
                 parent=root,
                 title="Select GGUF model",
@@ -53,9 +57,13 @@ def _native_knowledge_dialog(kind: str) -> Any:
             )
             return value or None
         if kind == "folder":
-            value = filedialog.askdirectory(title="Select a folder containing PDF/TXT files")
+            value = filedialog.askdirectory(
+                parent=root,
+                title="Select a folder containing PDF/TXT files",
+            )
             return [value] if value else []
         values = filedialog.askopenfilenames(
+            parent=root,
             title="Select PDF or TXT documents",
             filetypes=[("PDF and text files", "*.pdf *.txt"), ("PDF files", "*.pdf"),
                        ("Text files", "*.txt"), ("All files", "*.*")],
@@ -217,14 +225,26 @@ def _copy_local_sources_to_imports(paths: list[str]) -> dict[str, Any]:
 
 
 def _index_legacy_imports(store: Any, import_root: Path) -> None:
-    """Backfill source hashes for PDF/TXT files imported by older app versions."""
+    """Backfill hashes only for source files still referenced by a library.
+
+    Scanning every file under imports would resurrect duplicate identities for
+    documents whose library references were cleared or deleted. The mirrored
+    source bytes are retained on disk, but are no longer considered an active
+    duplicate until the user imports them again.
+    """
     known = {str(Path(item["path"]).resolve()).casefold(): item for item in store.list_imported_sources()}
-    staging_root = (import_root / ".staging").resolve()
-    for path in import_root.rglob("*"):
-        if not path.is_file() or path.suffix.lower() not in {".pdf", ".txt"}:
+    try:
+        referenced_paths = store.list_referenced_import_source_paths()
+    except AttributeError:
+        # Compatibility with lightweight test doubles and older store adapters.
+        referenced_paths = set()
+    for raw_path in sorted(referenced_paths, key=str.casefold):
+        resolved = Path(raw_path).expanduser().resolve()
+        try:
+            resolved.relative_to(import_root.resolve())
+        except ValueError:
             continue
-        resolved = path.resolve()
-        if staging_root == resolved or staging_root in resolved.parents:
+        if not resolved.is_file() or resolved.suffix.lower() not in {".pdf", ".txt"}:
             continue
         try:
             stat = resolved.stat()
@@ -238,7 +258,7 @@ def _index_legacy_imports(store: Any, import_root: Path) -> None:
                 str(previous.get("original_path")) if previous and previous.get("original_path") else None,
             )
         except OSError:
-            # A file may disappear while an import folder is being indexed.
+            # A source may disappear while an import folder is being indexed.
             continue
 
 
@@ -733,6 +753,16 @@ def knowledge_browse(request: Request, kind: str = "documents") -> dict[str, Any
             model_path = _validate_knowledge_model_path(str(selected))
         except HTTPException:
             raise
+        try:
+            from ..model_locations import remember_model_location
+
+            remember_model_location(kind, model_path)
+        except (OSError, RuntimeError, ValueError):
+            import logging
+
+            logging.getLogger("modelchat.models").exception(
+                "Could not remember the selected %s model location: %s", kind, model_path
+            )
         return {
             "cancelled": False,
             "selection": model_path,

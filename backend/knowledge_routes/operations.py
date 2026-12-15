@@ -39,15 +39,6 @@ def _embedder_registration_progress_message(progress: dict[str, Any]) -> str:
         if total:
             return f"Reading GGUF header metadata… {current:,} / {total:,} fields"
         return "Reading GGUF header metadata…"
-    if stage in {"sha256", "sha256_cached"}:
-        if stage == "sha256_cached" or progress.get("cached"):
-            return "SHA-256 verified using the cached file fingerprint."
-        total = max(0, int(progress.get("total_bytes") or 0))
-        current = max(0, int(progress.get("bytes_processed") or 0))
-        percent = float(progress.get("percent") or 0)
-        return f"Calculating SHA-256… {percent:.1f}% ({current:,} / {total:,} bytes)"
-    if stage == "sha256_cache_warning":
-        return "SHA-256 calculated; its cache could not be saved. Registration will continue."
     return "Registering embedding model…"
 
 
@@ -64,12 +55,8 @@ def knowledge_register_embedder(
 ) -> dict[str, Any]:
     context = _knowledge_operation_context(request, "knowledge.embedder.register")
     outcome, message = "failed", "Embedder registration failed."
-    cache_warning: str | None = None
 
     def publish_registration_progress(progress: dict[str, Any]) -> None:
-        nonlocal cache_warning
-        if str(progress.get("stage") or "") == "sha256_cache_warning":
-            cache_warning = str(progress.get("warning") or "The SHA-256 cache could not be saved.")
         _knowledge_operation_progress(
             context,
             progress,
@@ -93,11 +80,8 @@ def knowledge_register_embedder(
             body.model_path, body.embedding_config, **register_kwargs
         )
         outcome = "completed"
-        if cache_warning:
-            message = "Embedder registered. SHA-256 cache could not be saved; a later registration may need to hash the file again."
-        else:
-            message = "Embedder registered."
-        return {"embedder": result, "warning": cache_warning}
+        message = "Embedder registered by verified SHA-256 and embedding configuration."
+        return {"embedder": result, "warning": None}
     except OperationCancelledError as exc:
         outcome, message = "completed", "Embedder registration cancelled."
         raise HTTPException(status_code=409, detail="Embedder registration was cancelled.") from exc

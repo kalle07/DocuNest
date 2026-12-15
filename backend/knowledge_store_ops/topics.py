@@ -151,6 +151,10 @@ class TopicOperations:
                 f"DELETE FROM chat_knowledge_selection WHERE item_type='topic' AND item_id IN ({topic_placeholders})",
                 ids,
             )
+            connection.execute(
+                f"DELETE FROM retrieval_context_selection WHERE item_type='topic' "
+                f"AND item_id IN ({topic_placeholders})", ids,
+            )
             connection.execute(f"DELETE FROM topics WHERE id IN ({topic_placeholders})", ids)
 
             # A topic-only library placement is not a root-level placement.

@@ -80,10 +80,11 @@ def _embedder_lifecycle_progress_message(progress: dict) -> str:
         "waiting_for_lifecycle_locks": "Waiting for the Knowledge/GPU lifecycle locks…",
         "lifecycle_locks_acquired": "Lifecycle locks acquired; checking the selected library…",
         "registered_profile_found": f"Registered embedder found: {progress.get('embedder_name') or 'model'}.",
-        "verifying_registered_file": "Verifying the registered GGUF file and its SHA-256…",
+        "resolving_registered_file": "Checking the registered GGUF filename and location…",
         "waiting_for_model_locks": "Waiting for model runtime locks before loading…",
         "model_locks_acquired": "Model runtime locks acquired; preparing the embedding runtime…",
         "closing_previous_model": "Closing the previously loaded embedder safely…",
+        "previous_model_released": "Previous embedder released; starting the selected embedder…",
         "native_constructor_start": str(progress.get("message") or "Starting llama-cpp-python embedding model construction…"),
         "native_constructor_complete": "Native embedding model construction completed; publishing the model…",
         "publishing_model": "Publishing the loaded embedder and runtime settings…",
@@ -91,13 +92,6 @@ def _embedder_lifecycle_progress_message(progress: dict) -> str:
         "profile_activated": "Embedder loaded and Knowledge profile activated.",
         "model_loaded": "Embedder loaded successfully.",
     }
-    if stage in {"sha256", "sha256_cached"}:
-        total = max(0, int(progress.get("total_bytes") or 0))
-        current = max(0, int(progress.get("bytes_processed") or 0))
-        percent = float(progress.get("percent") or 0)
-        if stage == "sha256_cached" or progress.get("cached"):
-            return "SHA-256 verified using the cached file fingerprint."
-        return f"Verifying GGUF SHA-256… {percent:.1f}% ({current:,} / {total:,} bytes)"
     return messages.get(stage, f"Embedder activation stage: {stage.replace('_', ' ')}…")
 
 

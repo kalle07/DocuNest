@@ -16,8 +16,11 @@ class ChatKnowledgeOperations:
 
     def delete_chat_data(self, chat_id: str) -> dict[str, Any]:
         """Remove all knowledge preferences and retrieval history for one chat."""
+        owner_type, _owner_id, context_id = self._retrieval_context_owner(chat_id)
         with self._connection() as connection:
             counts = {}
+            if owner_type == "chat":
+                connection.execute("DELETE FROM retrieval_contexts WHERE id=?", (context_id,))
             for table in (
                 "chat_knowledge_config", "chat_knowledge_selection",
                 "chat_knowledge_profiles", "retrieval_runs",
@@ -25,6 +28,19 @@ class ChatKnowledgeOperations:
                 cursor = connection.execute(f"DELETE FROM {table} WHERE chat_id=?", (chat_id,))
                 counts[table] = max(0, int(cursor.rowcount))
         return {"chat_id": chat_id, "deleted": counts}
+
+    def delete_topic_retrieval_contexts(self, topic_ids: list[str]) -> int:
+        """Delete shared retrieval contexts whose chat-library topics were removed."""
+        clean_ids = list(dict.fromkeys(str(item) for item in topic_ids if str(item)))
+        if not clean_ids:
+            return 0
+        placeholders = ",".join("?" for _ in clean_ids)
+        with self._connection() as connection:
+            cursor = connection.execute(
+                f"DELETE FROM retrieval_contexts WHERE owner_type='topic' AND owner_id IN ({placeholders})",
+                clean_ids,
+            )
+            return max(0, int(cursor.rowcount))
 
     def settings(self) -> dict[str, str]:
         with self._connection() as connection:
@@ -140,33 +156,239 @@ class ChatKnowledgeOperations:
 
         return retrieval_id_map
 
+    def _mirror_retrieval_context_to_legacy_chats(
+        self,
+        connection: sqlite3.Connection,
+        context_id: str,
+        chat_ids: list[str],
+    ) -> None:
+        """Keep compatibility snapshots aligned with a shared context.
+
+        The new context tables remain authoritative. Mirroring makes copy and
+        move operations from older session APIs preserve the latest shared
+        settings when a chat later leaves its topic.
+        """
+        members = list(dict.fromkeys(str(item) for item in chat_ids if str(item)))
+        if not members:
+            return
+        context = connection.execute(
+            "SELECT library_id,enabled,use_reranker,candidate_count,result_count,updated_at "
+            "FROM retrieval_contexts WHERE id=?", (context_id,),
+        ).fetchone()
+        if context is None:
+            return
+        selections = connection.execute(
+            "SELECT item_type,item_id,selected FROM retrieval_context_selection WHERE context_id=?",
+            (context_id,),
+        ).fetchall()
+        profiles = connection.execute(
+            "SELECT document_id,embedding_model,chunker_version,selected,updated_at "
+            "FROM retrieval_context_profiles WHERE context_id=?", (context_id,),
+        ).fetchall()
+        updated_at = str(context["updated_at"] or _now())
+
+        for member_chat_id in members:
+            connection.execute(
+                "INSERT INTO chat_knowledge_config "
+                "(chat_id,library_id,enabled,use_reranker,candidate_count,result_count,updated_at) "
+                "VALUES(?,?,?,?,?,?,?) ON CONFLICT(chat_id) DO UPDATE SET "
+                "library_id=excluded.library_id,enabled=excluded.enabled,use_reranker=excluded.use_reranker,"
+                "candidate_count=excluded.candidate_count,result_count=excluded.result_count,updated_at=excluded.updated_at",
+                (member_chat_id, context["library_id"], context["enabled"],
+                 context["use_reranker"], context["candidate_count"],
+                 context["result_count"], updated_at),
+            )
+            connection.execute(
+                "DELETE FROM chat_knowledge_selection WHERE chat_id=?", (member_chat_id,)
+            )
+            connection.executemany(
+                "INSERT OR REPLACE INTO chat_knowledge_selection "
+                "(chat_id,item_type,item_id,selected) VALUES(?,?,?,?)",
+                [
+                    (member_chat_id, item["item_type"], item["item_id"], item["selected"])
+                    for item in selections
+                ],
+            )
+            connection.execute(
+                "DELETE FROM chat_knowledge_profiles WHERE chat_id=?", (member_chat_id,)
+            )
+            connection.executemany(
+                "INSERT INTO chat_knowledge_profiles "
+                "(chat_id,document_id,embedding_model,chunker_version,selected,updated_at) "
+                "VALUES(?,?,?,?,?,?)",
+                [
+                    (member_chat_id, profile["document_id"], profile["embedding_model"],
+                     profile["chunker_version"], profile["selected"],
+                     profile["updated_at"] or updated_at)
+                    for profile in profiles
+                ],
+            )
+
+    def _ensure_retrieval_context(
+        self, connection: sqlite3.Connection, chat_id: str,
+    ) -> dict[str, Any]:
+        """Resolve or lazily migrate a chat/topic-owned retrieval context.
+
+        Existing per-chat settings seed a topic context the first time a chat
+        is placed in that topic. Thereafter every chat in the same folder uses
+        the single topic-owned row and its shared selections.
+        """
+        owner_type, owner_id, context_id = self._retrieval_context_owner(chat_id)
+        row = connection.execute(
+            "SELECT * FROM retrieval_contexts WHERE id=?", (context_id,)
+        ).fetchone()
+        if row is None:
+            # When a pre-context folder already contains multiple chats, seed
+            # its shared settings from the oldest member rather than whichever
+            # chat happened to be opened first. This makes lazy migration stable.
+            seed_chat_id = chat_id
+            if owner_type == "topic":
+                member_ids = self._retrieval_context_chat_ids(chat_id)
+                if member_ids:
+                    seed_chat_id = member_ids[0]
+            legacy = connection.execute(
+                "SELECT library_id,enabled,use_reranker,candidate_count,result_count "
+                "FROM chat_knowledge_config WHERE chat_id=?", (seed_chat_id,),
+            ).fetchone()
+            first_library = connection.execute(
+                "SELECT id FROM libraries ORDER BY created_at,id LIMIT 1"
+            ).fetchone()
+            library_id = (legacy["library_id"] if legacy else None) or (
+                first_library["id"] if first_library else None
+            )
+            now = _now()
+            connection.execute(
+                "INSERT OR IGNORE INTO retrieval_contexts "
+                "(id,owner_type,owner_id,library_id,enabled,use_reranker,candidate_count,result_count,created_at,updated_at) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?)",
+                (
+                    context_id, owner_type, owner_id, library_id,
+                    int(legacy["enabled"]) if legacy else 0,
+                    int(legacy["use_reranker"]) if legacy else 1,
+                    int(legacy["candidate_count"]) if legacy else 30,
+                    int(legacy["result_count"]) if legacy else 6,
+                    now, now,
+                ),
+            )
+            # Keep legacy chat rows intact as a rollback/migration source, but
+            # seed the new shared context from the first chat that resolves it.
+            for item in connection.execute(
+                "SELECT item_type,item_id,selected FROM chat_knowledge_selection WHERE chat_id=?",
+                (seed_chat_id,),
+            ).fetchall():
+                connection.execute(
+                    "INSERT OR IGNORE INTO retrieval_context_selection "
+                    "(context_id,item_type,item_id,selected) VALUES(?,?,?,?)",
+                    (context_id, item["item_type"], item["item_id"], item["selected"]),
+                )
+            for profile in connection.execute(
+                "SELECT document_id,embedding_model,chunker_version,selected,updated_at "
+                "FROM chat_knowledge_profiles WHERE chat_id=?", (seed_chat_id,),
+            ).fetchall():
+                connection.execute(
+                    "INSERT OR IGNORE INTO retrieval_context_profiles "
+                    "(context_id,document_id,embedding_model,chunker_version,selected,updated_at) "
+                    "VALUES(?,?,?,?,?,?)",
+                    (context_id, profile["document_id"], profile["embedding_model"],
+                     profile["chunker_version"], profile["selected"], profile["updated_at"]),
+                )
+            row = connection.execute(
+                "SELECT * FROM retrieval_contexts WHERE id=?", (context_id,)
+            ).fetchone()
+        if row is None:
+            raise RuntimeError("Could not create the chat retrieval context.")
+
+        # A standalone chat remains backward-compatible with its legacy
+        # per-chat rows. This also lets old clients/copy operations update the
+        # same private context without affecting topic-shared contexts.
+        if owner_type == "chat":
+            legacy = connection.execute(
+                "SELECT library_id,enabled,use_reranker,candidate_count,result_count "
+                "FROM chat_knowledge_config WHERE chat_id=?", (chat_id,),
+            ).fetchone()
+            if legacy is not None:
+                connection.execute(
+                    "UPDATE retrieval_contexts SET library_id=?,enabled=?,use_reranker=?,candidate_count=?,"
+                    "result_count=?,updated_at=? WHERE id=?",
+                    (legacy["library_id"], legacy["enabled"], legacy["use_reranker"],
+                     legacy["candidate_count"], legacy["result_count"], _now(), context_id),
+                )
+            # Older builds could write profile overrides without first writing
+            # a chat_knowledge_config row. Always resync these two legacy tables
+            # for private chats, but never do so for shared topic contexts.
+            connection.execute(
+                "DELETE FROM retrieval_context_selection WHERE context_id=?", (context_id,)
+            )
+            for item in connection.execute(
+                "SELECT item_type,item_id,selected FROM chat_knowledge_selection WHERE chat_id=?",
+                (chat_id,),
+            ).fetchall():
+                connection.execute(
+                    "INSERT OR REPLACE INTO retrieval_context_selection "
+                    "(context_id,item_type,item_id,selected) VALUES(?,?,?,?)",
+                    (context_id, item["item_type"], item["item_id"], item["selected"]),
+                )
+            connection.execute(
+                "DELETE FROM retrieval_context_profiles WHERE context_id=?", (context_id,)
+            )
+            for profile in connection.execute(
+                "SELECT document_id,embedding_model,chunker_version,selected,updated_at "
+                "FROM chat_knowledge_profiles WHERE chat_id=?", (chat_id,),
+            ).fetchall():
+                connection.execute(
+                    "INSERT OR REPLACE INTO retrieval_context_profiles "
+                    "(context_id,document_id,embedding_model,chunker_version,selected,updated_at) "
+                    "VALUES(?,?,?,?,?,?)",
+                    (context_id, profile["document_id"], profile["embedding_model"],
+                     profile["chunker_version"], profile["selected"], profile["updated_at"]),
+                )
+            row = connection.execute(
+                "SELECT * FROM retrieval_contexts WHERE id=?", (context_id,)
+            ).fetchone()
+        elif owner_type == "topic":
+            # Repair/migrate legacy member snapshots whenever the shared
+            # context is read. This matters when an older chat is copied or
+            # moved out before any new settings save occurs.
+            self._mirror_retrieval_context_to_legacy_chats(
+                connection, context_id, self._retrieval_context_chat_ids(chat_id),
+            )
+        return dict(row)
+
     def get_chat_settings(self, chat_id: str) -> dict[str, Any]:
+        """Return settings owned by this standalone chat or its containing topic."""
         with self._connection() as connection:
-            row = connection.execute("SELECT * FROM chat_knowledge_config WHERE chat_id=?", (chat_id,)).fetchone()
+            context = self._ensure_retrieval_context(connection, chat_id)
             selection = connection.execute(
-                "SELECT item_type,item_id,selected FROM chat_knowledge_selection WHERE chat_id=?", (chat_id,)
+                "SELECT item_type,item_id,selected FROM retrieval_context_selection "
+                "WHERE context_id=?", (context["id"],),
             ).fetchall()
             profile_selection = connection.execute(
                 "SELECT document_id,embedding_model,chunker_version,selected "
-                "FROM chat_knowledge_profiles WHERE chat_id=?",
-                (chat_id,),
+                "FROM retrieval_context_profiles WHERE context_id=?", (context["id"],),
             ).fetchall()
-            first_library = connection.execute("SELECT id FROM libraries ORDER BY created_at LIMIT 1").fetchone()
-        if row:
-            config = dict(row)
-            config["enabled"] = bool(config["enabled"])
-            config["use_reranker"] = bool(config["use_reranker"])
-            config["result_count"] = max(1, min(20, int(config.get("result_count", 6))))
-            config["candidate_count"] = max(
-                config["result_count"], min(100, max(1, int(config.get("candidate_count", 30))))
-            )
-            if not config.get("library_id"):
-                config["library_id"] = first_library["id"] if first_library else "default"
-        else:
-            config = {"chat_id": chat_id, "library_id": first_library["id"] if first_library else "default",
-                      "enabled": False, "use_reranker": True, "candidate_count": 30, "result_count": 6}
+            first_library = connection.execute(
+                "SELECT id FROM libraries ORDER BY created_at,id LIMIT 1"
+            ).fetchone()
+        config = dict(context)
+        config["chat_id"] = chat_id
+        config["enabled"] = bool(config["enabled"])
+        config["use_reranker"] = bool(config["use_reranker"])
+        config["result_count"] = max(1, min(20, int(config.get("result_count", 6))))
+        config["candidate_count"] = max(
+            config["result_count"], min(100, max(1, int(config.get("candidate_count", 30))))
+        )
+        if not config.get("library_id"):
+            config["library_id"] = first_library["id"] if first_library else "default"
+        config["context_id"] = context["id"]
+        config["context"] = {
+            "id": context["id"],
+            "type": context["owner_type"],
+            "owner_id": context["owner_id"],
+            "shared": context["owner_type"] == "topic",
+        }
         config["selection"] = [
-            {"item_type": item["item_type"], "item_id": item["item_id"], "selected": bool(item["selected"])}
+            {"item_type": item["item_type"], "item_id": item["item_id"],
+             "selected": bool(item["selected"])}
             for item in selection
         ]
         config["profiles"] = [
@@ -187,16 +409,22 @@ class ChatKnowledgeOperations:
         candidate_count = max(
             result_count, min(100, max(1, int(payload.get("candidate_count", 30))))
         )
+        enabled = int(bool(payload.get("enabled")))
+        use_reranker = int(bool(payload.get("use_reranker", True)))
+        ignored_foreign_profiles = 0
+        ignored_unready_profiles = 0
+
         with self._connection() as connection:
+            context = self._ensure_retrieval_context(connection, chat_id)
+            context_id = str(context["id"])
             connection.execute(
-                "INSERT INTO chat_knowledge_config(chat_id,library_id,enabled,use_reranker,candidate_count,result_count,updated_at) "
-                "VALUES(?,?,?,?,?,?,?) ON CONFLICT(chat_id) DO UPDATE SET library_id=excluded.library_id,"
-                "enabled=excluded.enabled,use_reranker=excluded.use_reranker,candidate_count=excluded.candidate_count,"
-                "result_count=excluded.result_count,updated_at=excluded.updated_at",
-                (chat_id, library_id, int(bool(payload.get("enabled"))), int(bool(payload.get("use_reranker", True))),
-                 candidate_count, result_count, _now()),
+                "UPDATE retrieval_contexts SET library_id=?,enabled=?,use_reranker=?,candidate_count=?,"
+                "result_count=?,updated_at=? WHERE id=?",
+                (library_id, enabled, use_reranker, candidate_count, result_count, _now(), context_id),
             )
-            connection.execute("DELETE FROM chat_knowledge_selection WHERE chat_id=?", (chat_id,))
+            connection.execute(
+                "DELETE FROM retrieval_context_selection WHERE context_id=?", (context_id,)
+            )
             for item in selection:
                 if not isinstance(item, dict) or item.get("item_type") not in {"topic", "document"}:
                     continue
@@ -204,12 +432,15 @@ class ChatKnowledgeOperations:
                 if not item_id:
                     continue
                 connection.execute(
-                    "INSERT OR REPLACE INTO chat_knowledge_selection(chat_id,item_type,item_id,selected) VALUES(?,?,?,?)",
-                    (chat_id, item["item_type"], item_id, int(bool(item.get("selected")))),
+                    "INSERT OR REPLACE INTO retrieval_context_selection "
+                    "(context_id,item_type,item_id,selected) VALUES(?,?,?,?)",
+                    (context_id, item["item_type"], item_id, int(bool(item.get("selected")))),
                 )
-            connection.execute("DELETE FROM chat_knowledge_profiles WHERE chat_id=?", (chat_id,))
-            ignored_foreign_profiles = 0
-            ignored_unready_profiles = 0
+
+            connection.execute(
+                "DELETE FROM retrieval_context_profiles WHERE context_id=?", (context_id,)
+            )
+            valid_profiles: list[tuple[str, str, str, int, str]] = []
             for profile in payload.get("profiles", []):
                 if not isinstance(profile, dict):
                     continue
@@ -220,10 +451,8 @@ class ChatKnowledgeOperations:
                     continue
                 valid = connection.execute(
                     "SELECT 1 FROM document_index_profiles p JOIN library_documents ld "
-                    "ON ld.document_id=p.document_id "
-                    "JOIN libraries l ON l.id=ld.library_id "
-                    "JOIN documents d ON d.id=p.document_id "
-                    "WHERE ld.library_id=? AND p.document_id=? "
+                    "ON ld.document_id=p.document_id JOIN libraries l ON l.id=ld.library_id "
+                    "JOIN documents d ON d.id=p.document_id WHERE ld.library_id=? AND p.document_id=? "
                     "AND (l.embedder_id IS NULL OR p.embedding_model=l.embedder_id) "
                     "AND p.embedding_model=? AND p.chunker_version=? AND p.index_status='ready' "
                     "AND p.active_index_version IS NOT NULL AND p.sha256=d.sha256",
@@ -231,31 +460,30 @@ class ChatKnowledgeOperations:
                 ).fetchone()
                 if not valid:
                     expected = connection.execute(
-                        "SELECT l.embedder_id,e.model_name FROM libraries l "
-                        "LEFT JOIN embedders e ON e.id=l.embedder_id WHERE l.id=?",
-                        (library_id,),
+                        "SELECT l.embedder_id FROM libraries l WHERE l.id=?", (library_id,)
                     ).fetchone()
                     expected_id = str(expected["embedder_id"] or "") if expected else ""
-                    # Library switches and asynchronous checkbox saves can race:
-                    # an older snapshot may still contain profiles from the
-                    # previously selected library. Ignore foreign/stale entries
-                    # instead of rolling back otherwise valid chat settings.
                     if expected_id and embedding_model != expected_id:
                         ignored_foreign_profiles += 1
                     else:
-                        # A profile may be temporarily indexing, stale after an
-                        # explicit re-embed, or no longer referenced by the target
-                        # library. Keep the chat settings save atomic and successful;
-                        # retrieval will only use profiles that are ready at query time.
                         ignored_unready_profiles += 1
                     continue
+                selected = int(bool(profile.get("selected", True)))
+                updated_at = _now()
                 connection.execute(
-                    "INSERT INTO chat_knowledge_profiles "
-                    "(chat_id,document_id,embedding_model,chunker_version,selected,updated_at) "
+                    "INSERT INTO retrieval_context_profiles "
+                    "(context_id,document_id,embedding_model,chunker_version,selected,updated_at) "
                     "VALUES(?,?,?,?,?,?)",
-                    (chat_id, document_id, embedding_model, chunker_version,
-                     int(bool(profile.get("selected", True))), _now()),
+                    (context_id, document_id, embedding_model, chunker_version, selected, updated_at),
                 )
+                valid_profiles.append((document_id, embedding_model, chunker_version, selected, updated_at))
+
+            # Keep compatibility snapshots aligned for all chats in this
+            # shared topic. Standalone contexts mirror only their owner.
+            self._mirror_retrieval_context_to_legacy_chats(
+                connection, context_id, self._retrieval_context_chat_ids(chat_id),
+            )
+
         saved = self.get_chat_settings(chat_id)
         saved["ignored_foreign_profiles"] = ignored_foreign_profiles
         saved["ignored_unready_profiles"] = ignored_unready_profiles
@@ -287,7 +515,7 @@ class ChatKnowledgeOperations:
             ).fetchall()
             profile_overrides = connection.execute(
                 "SELECT document_id,embedding_model,chunker_version,selected "
-                "FROM chat_knowledge_profiles WHERE chat_id=?", (chat_id,),
+                "FROM retrieval_context_profiles WHERE context_id=?", (config["context_id"],),
             ).fetchall()
             links = connection.execute(
                 "SELECT td.document_id,td.topic_id FROM topic_documents td JOIN topics t ON t.id=td.topic_id "

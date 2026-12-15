@@ -226,6 +226,22 @@ class LibraryOperations:
                     "DELETE FROM chat_knowledge_selection WHERE item_type='topic' "
                     f"AND item_id IN ({placeholders})", topic_ids,
                 )
+                connection.execute(
+                    "DELETE FROM retrieval_context_selection WHERE item_type='topic' "
+                    f"AND item_id IN ({placeholders})", topic_ids,
+                )
+            if library_ids:
+                library_placeholders = ",".join("?" for _ in library_ids)
+                connection.execute(
+                    "DELETE FROM retrieval_context_selection WHERE context_id IN "
+                    f"(SELECT id FROM retrieval_contexts WHERE library_id IN ({library_placeholders}))",
+                    library_ids,
+                )
+                connection.execute(
+                    "DELETE FROM retrieval_context_profiles WHERE context_id IN "
+                    f"(SELECT id FROM retrieval_contexts WHERE library_id IN ({library_placeholders}))",
+                    library_ids,
+                )
             if chat_ids:
                 placeholders = ",".join("?" for _ in chat_ids)
                 connection.execute(
@@ -261,6 +277,9 @@ class LibraryOperations:
             )
             connection.execute(
                 "DELETE FROM chat_knowledge_profiles WHERE embedding_model=?", (embedder_id,),
+            )
+            connection.execute(
+                "DELETE FROM retrieval_context_profiles WHERE embedding_model=?", (embedder_id,),
             )
 
             # A document shared with another embedder remains available, but its
@@ -608,6 +627,17 @@ class LibraryOperations:
                 "DELETE FROM chat_knowledge_selection WHERE item_type='document' AND item_id=?",
                 (document_id,),
             )
+            document = connection.execute(
+                "SELECT source_path,text_path FROM documents WHERE id=?", (document_id,)
+            ).fetchone()
+            if document is not None:
+                for source_path in {str(document["source_path"] or ""), str(document["text_path"] or "")}:
+                    if source_path:
+                        connection.execute(
+                            "DELETE FROM imported_sources WHERE path=? AND NOT EXISTS ("
+                            "SELECT 1 FROM documents WHERE id<>? AND (source_path=? OR text_path=?))",
+                            (source_path, document_id, source_path, source_path),
+                        )
             connection.execute("DELETE FROM documents WHERE id=?", (document_id,))
             deleted += 1
             for retrieval_id in retrieval_ids:
@@ -634,6 +664,14 @@ class LibraryOperations:
             topic_ids = [row["id"] for row in connection.execute(
                 "SELECT id FROM topics WHERE library_id=?", (library_id,)
             ).fetchall()]
+            connection.execute(
+                "DELETE FROM retrieval_context_selection WHERE context_id IN "
+                "(SELECT id FROM retrieval_contexts WHERE library_id=?)", (library_id,),
+            )
+            connection.execute(
+                "DELETE FROM retrieval_context_profiles WHERE context_id IN "
+                "(SELECT id FROM retrieval_contexts WHERE library_id=?)", (library_id,),
+            )
             cursor = connection.execute("DELETE FROM libraries WHERE id=?", (library_id,))
             if cursor.rowcount == 0:
                 raise KeyError("Library not found.")
@@ -669,6 +707,14 @@ class LibraryOperations:
             chat_ids = [row["chat_id"] for row in connection.execute(
                 "SELECT chat_id FROM chat_knowledge_config WHERE library_id=?", (library_id,)
             ).fetchall()]
+            connection.execute(
+                "DELETE FROM retrieval_context_selection WHERE context_id IN "
+                "(SELECT id FROM retrieval_contexts WHERE library_id=?)", (library_id,),
+            )
+            connection.execute(
+                "DELETE FROM retrieval_context_profiles WHERE context_id IN "
+                "(SELECT id FROM retrieval_contexts WHERE library_id=?)", (library_id,),
+            )
             connection.execute("DELETE FROM topics WHERE library_id=?", (library_id,))
             connection.execute("DELETE FROM library_documents WHERE library_id=?", (library_id,))
             if topic_ids:
@@ -726,6 +772,13 @@ class LibraryOperations:
                     "ORDER BY chat_id"
                 ).fetchall()
                 orphan_chats = [str(row["chat_id"]) for row in rows]
+                context_rows = connection.execute(
+                    "SELECT owner_id FROM retrieval_contexts WHERE owner_type='chat' "
+                    "AND owner_id NOT IN (SELECT id FROM valid_chat_ids) ORDER BY owner_id"
+                ).fetchall()
+                orphan_context_chat_ids = [str(row["owner_id"]) for row in context_rows]
+            else:
+                orphan_context_chat_ids = []
 
             if not dry_run:
                 self._delete_document_records_locked(connection, orphan_documents)
@@ -736,6 +789,11 @@ class LibraryOperations:
                             "chat_knowledge_profiles", "retrieval_runs",
                         ):
                             connection.execute(f"DELETE FROM {table} WHERE chat_id=?", (chat_id,))
+                    for chat_id in orphan_context_chat_ids:
+                        connection.execute(
+                            "DELETE FROM retrieval_contexts WHERE owner_type='chat' AND owner_id=?",
+                            (chat_id,),
+                        )
 
         return {
             "dry_run": bool(dry_run),
@@ -743,4 +801,6 @@ class LibraryOperations:
             "orphaned_document_ids": orphan_documents,
             "orphaned_chats": len(orphan_chats),
             "orphaned_chat_ids": orphan_chats,
+            "orphaned_retrieval_contexts": len(orphan_context_chat_ids),
+            "orphaned_retrieval_context_chat_ids": orphan_context_chat_ids,
         }

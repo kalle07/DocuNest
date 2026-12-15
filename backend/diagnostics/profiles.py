@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import tempfile
 from pathlib import Path
 from typing import Any
@@ -25,8 +26,25 @@ from ..config import (
     VRAM_SAFETY_MARGIN_MIB,
 )
 
+from ..storage.paths import APP_DATA_DIR
+
 _PROFILE_VERSION = 1
-_DEFAULT_PROFILE_PATH = Path(__file__).resolve().parents[1] / "vram_profiles.json"
+_BUNDLED_PROFILE_PATH = Path(__file__).resolve().parents[1] / "vram_profiles.json"
+_DEFAULT_PROFILE_PATH = APP_DATA_DIR / "vram_profiles.json"
+
+
+def _seed_user_profile_file() -> None:
+    """Copy the packaged default to writable user data on first launch."""
+    try:
+        _DEFAULT_PROFILE_PATH.parent.mkdir(parents=True, exist_ok=True)
+        if not _DEFAULT_PROFILE_PATH.exists() and _BUNDLED_PROFILE_PATH.is_file():
+            shutil.copy2(_BUNDLED_PROFILE_PATH, _DEFAULT_PROFILE_PATH)
+    except OSError:
+        # Profile persistence is diagnostic; failure must not prevent model load.
+        pass
+
+
+_seed_user_profile_file()
 
 
 def _normalise_path(value: str) -> str:

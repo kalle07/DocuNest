@@ -1,3 +1,6 @@
+
+# EXE install ONLY FOR WINDOWS 10+ and NVIDIA RTX GPU ... for now
+
 # ModelChat — First-Use Guide
 
 ModelChat lets you chat with a local GGUF language model and, optionally, retrieve information from your own PDF and TXT documents. The language model, embedding model and documents are managed separately.

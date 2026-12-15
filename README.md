@@ -214,3 +214,12 @@ Keep these roles in mind:
 - **Knowledge library:** stores the indexed document content and its organization into topics.
 
 Loading a chat model alone does not index your PDFs. Adding PDFs alone does not make them searchable. For document-based answers, the files must be parsed and embedded, and Knowledge must be enabled in Chat.
+
+
+## Disclaimer
+
+This project was developed using a combination of my brain, and problem-solving, with assistance from both local and online AI models.
+
+The software is provided **"AS IS"**, without any warranties or guarantees of any kind. Use it at your own risk and always keep backups of your data.
+
+I accept no responsibility or liability for data loss, damage, malfunctions, or any other consequences resulting from the use of this software, to the maximum extent permitted by applicable law.

@@ -585,6 +585,7 @@ def _create_generation_response(
                 },
                 "retrieval_id": retrieval_info.get("retrieval_id"),
                 "knowledge": retrieval_info.get("diagnostics"),
+                "embedder_load_required": bool(retrieval_info.get("embedder_load_required")),
             })
 
             for delta, usage_update in stream_iterator:
@@ -674,6 +675,30 @@ def _create_generation_response(
         },
     )
 
+
+
+@router.post("/api/chat/retrieval-preflight")
+def chat_retrieval_preflight(request: Request, session_id: str) -> dict[str, Any]:
+    """Check whether this chat's first retrieval needs an embedder switch.
+
+    This endpoint does not load models. It is called immediately before the
+    generation request so the browser can show the temporary notice before the
+    synchronous backend retrieval activates the target library.
+    """
+    _chat_operation_context(request, "chat.generate")
+    service = getattr(request.app.state, "knowledge", None)
+    if service is None:
+        return {"embedder_load_required": False, "retrieval_enabled": False}
+    preflight = getattr(service, "get_chat_retrieval_preflight", None)
+    if not callable(preflight):
+        return {"embedder_load_required": False, "retrieval_enabled": False}
+    try:
+        return preflight(session_id)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=503,
+            detail=f"Could not inspect the chat retrieval context: {type(exc).__name__}: {exc}",
+        ) from exc
 
 
 @router.post("/api/chat/stop")
@@ -855,23 +880,11 @@ def generate_chat_query_suggestions(
             "{\"main_task\": [{\"instruction\": \"...\", \"question\": \"...\"}, ...]}"
         )
         try:
-            # Snapshot existing turns under the session lock. This is a read-only
-            # copy used only by the temporary query-generator call; it does not
-            # clear, replace, append to, or otherwise mutate the actual chat.
-            chat_session = _session_store(request.app).get(body.session_id)
-            with chat_session.lock:
-                history_snapshot = [dict(message) for message in chat_session.messages]
-                history_messages = [
-                    message for message in _build_generation_messages(history_snapshot)
-                    if message.get("role") in {"user", "assistant"}
-                    and message.get("content") not in (None, "")
-                ]
-
+            # Query generation is deliberately isolated from conversation history:
+            # the generator receives only the latest user message. Keep the
+            # temporary system prompt exactly as defined above.
             query_generation_messages = [
                 {"role": "system", "content": temporary_system_prompt},
-                *history_messages,
-                # Append the current, not-yet-submitted user request last so it
-                # is unambiguously the focus of the three generated questions.
                 {"role": "user", "content": body.message.strip()},
             ]
             query_prompt_tokens = count_chat_prompt_tokens(model, query_generation_messages)

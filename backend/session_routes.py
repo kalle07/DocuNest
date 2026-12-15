@@ -109,6 +109,9 @@ def delete_folder(folder_id: str, request: Request) -> dict[str, Any]:
             result = session_store.delete_folder(folder_id)
             deleted_chat_ids = result.get("deleted_chat_ids", [])
             _discard_session_system_prompts(request.app, deleted_chat_ids)
+            _knowledge_service(request.app).store.delete_topic_retrieval_contexts(
+                result.get("deleted_folder_ids", [folder_id])
+            )
             result["knowledge_cleanup"] = {
                 chat_id: _knowledge_service(request.app).store.delete_chat_data(chat_id)
                 for chat_id in deleted_chat_ids
@@ -130,6 +133,61 @@ def transfer_library_item(body: LibraryTransferRequest, request: Request) -> dic
             raise HTTPException(status_code=409, detail="Stop generation before copying chats or folders.")
     try:
         try:
+            # Materialize the source retrieval contexts before a move/copy
+            # changes folder ownership or clones the legacy compatibility rows.
+            # This also repairs snapshots for inactive chats in an older topic.
+            knowledge = getattr(request.app.state, "knowledge", None)
+            if knowledge is not None:
+                get_chat_settings = getattr(knowledge, "get_chat_settings", None)
+                if not callable(get_chat_settings):
+                    get_chat_settings = getattr(
+                        getattr(knowledge, "store", None), "get_chat_settings", None
+                    )
+                source_chat_ids: list[str] = []
+                if body.kind == "chat":
+                    get_metadata = getattr(session_store, "get_chat_metadata", None)
+                    metadata = get_metadata(body.item_id) if callable(get_metadata) else None
+                    if metadata is not None:
+                        source_chat_ids = [body.item_id]
+                elif body.copy_item:
+                    library_tree = session_store.list_library()
+
+                    def collect_folder_chat_ids(folder: dict[str, Any]) -> list[str]:
+                        chat_ids = [
+                            str(chat.get("id")) for chat in folder.get("chats", [])
+                            if isinstance(chat, dict) and chat.get("id")
+                        ]
+                        for child in folder.get("children", []):
+                            if isinstance(child, dict):
+                                chat_ids.extend(collect_folder_chat_ids(child))
+                        return chat_ids
+
+                    def locate_source_folder(folders: list[dict[str, Any]]) -> list[str] | None:
+                        for folder in folders:
+                            if not isinstance(folder, dict):
+                                continue
+                            if str(folder.get("id")) == body.item_id:
+                                return collect_folder_chat_ids(folder)
+                            nested = locate_source_folder(folder.get("children", []))
+                            if nested is not None:
+                                return nested
+                        return None
+
+                    source_chat_ids = locate_source_folder(library_tree.get("folders", [])) or []
+
+                if callable(get_chat_settings):
+                    try:
+                        for source_chat_id in source_chat_ids:
+                            get_chat_settings(source_chat_id)
+                    except Exception as exc:
+                        raise HTTPException(
+                            status_code=503,
+                            detail=(
+                                "Could not synchronize the source retrieval context before "
+                                f"moving or copying: {type(exc).__name__}: {exc}"
+                            ),
+                        ) from exc
+
             if body.kind == "chat":
                 result = session_store.transfer_chat(
                     body.item_id,

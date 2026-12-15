@@ -504,7 +504,7 @@ class PDFParserFrame(wx.Frame):
     def __init__(self) -> None:
         super().__init__(
             parent=None,
-            title="PDF Parser by Kalle07",
+            title="PDF Parser",
             size=(960, 720),
             style=wx.DEFAULT_FRAME_STYLE,
         )

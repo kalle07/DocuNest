@@ -66,6 +66,7 @@ from .config import (
     PRESENCE_PENALTY,
     ENABLE_THINKING,
 )
+from .gpu_lifecycle import GPU_LIFECYCLE_LOCK
 from .model_runtime import (
     generation_lock,
     _ensure_generation_runtime,
@@ -164,6 +165,9 @@ async def lifespan(application: FastAPI):
     print(f"Local file-manager import helper token ready: {helper_token_path}")
     application.state.knowledge = KnowledgeService()
     knowledge = application.state.knowledge
+    bind_session_store = getattr(knowledge, "bind_session_store", None)
+    if callable(bind_session_store):
+        bind_session_store(sessions)
     print(f"Application data directory: {APP_DATA_DIR}")
     print(f"Knowledge metadata database loaded: {knowledge.store.path}")
     if knowledge._vector_db_loaded_at_startup:
@@ -190,33 +194,103 @@ async def lifespan(application: FastAPI):
     )
     application.state.knowledge_model_startup_thread.start()
 
-    print("Browser server is available. No model is loaded automatically.")
-    print("Use Open GGUF in the GUI to select and load a model file.")
+    print(
+        "Browser server is available. ModelChat automatically loads the built-in "
+        "LFM3, BGE-M3 and BGE reranker GGUF files when their expected filenames "
+        "are present in the per-user model folders."
+    )
+    print("Use Open GGUF to select a different chat model when needed.")
     try:
         yield
     finally:
-        # Signal cancellable work before waiting on native construction,
+        cleanup_errors: list[str] = []
+
+        # Stop cancellable operations before waiting on native construction,
         # generation, ingestion, or GPU lifecycle locks. Native constructors
-        # and destructors still reach their safe completion boundary normally.
-        _request_shutdown_cancellation(application)
-        # Wait for any GUI-triggered load to finish, then serialize shutdown
-        # against generation/unload before releasing the native model.
-        application.state.load_finished.wait()
-        knowledge_startup_thread = getattr(application.state, "knowledge_model_startup_thread", None)
+        # and destructors are allowed to reach their safe completion boundary.
+        try:
+            cancelled = _request_shutdown_cancellation(application)
+            if cancelled:
+                print(f"Shutdown requested cancellation for {len(cancelled)} active operation(s).")
+        except Exception as exc:
+            message = f"Could not cancel active operations: {type(exc).__name__}: {exc}"
+            cleanup_errors.append(message)
+            print(f"SHUTDOWN WARNING: {message}")
+
+        # A native model constructor cannot be interrupted safely. Wait for it
+        # to finish; a pending cancellation makes its worker close the model
+        # instead of publishing it as the active chat model.
+        try:
+            application.state.load_finished.wait()
+        except Exception as exc:
+            message = f"Could not wait for the chat-model loader: {type(exc).__name__}: {exc}"
+            cleanup_errors.append(message)
+            print(f"SHUTDOWN WARNING: {message}")
+
+        knowledge_startup_thread = getattr(
+            application.state, "knowledge_model_startup_thread", None
+        )
         if knowledge_startup_thread is not None and knowledge_startup_thread.is_alive():
-            knowledge_startup_thread.join()
+            try:
+                knowledge_startup_thread.join()
+            except Exception as exc:
+                message = f"Could not join Knowledge startup worker: {type(exc).__name__}: {exc}"
+                cleanup_errors.append(message)
+                print(f"SHUTDOWN WARNING: {message}")
+
+        # Serialize against chat generation and model replacement. Knowledge
+        # cleanup has its own lifecycle locks and independently attempts to
+        # unload the reranker, embedder and vector database.
         generation_lock.acquire()
         try:
             knowledge = getattr(application.state, "knowledge", None)
             if knowledge is not None:
-                knowledge.close()
-            model = application.state.model
-            if model is not None:
-                model.close()
-                application.state.model = None
-                print("\nModel unloaded.")
+                try:
+                    knowledge.close()
+                    print("Knowledge models and vector database closed.")
+                except Exception as exc:
+                    message = f"Knowledge cleanup: {type(exc).__name__}: {exc}"
+                    cleanup_errors.append(message)
+                    print(f"SHUTDOWN WARNING: {message}")
+
+            # Close both the active chat model and any unpublished model left
+            # by a failed/cancelled load. Serialize native destruction with
+            # all other llama.cpp model allocation and release operations.
+            model_attributes = (
+                ("model", "chat model"),
+                ("unpublished_model", "unpublished chat model"),
+            )
+            closed_resource_ids: set[int] = set()
+            with GPU_LIFECYCLE_LOCK:
+                for attribute, label in model_attributes:
+                    model = getattr(application.state, attribute, None)
+                    if model is None or id(model) in closed_resource_ids:
+                        continue
+                    closed_resource_ids.add(id(model))
+                    try:
+                        close = getattr(model, "close", None)
+                        if callable(close):
+                            close()
+                    except Exception as exc:
+                        message = f"{label} cleanup: {type(exc).__name__}: {exc}"
+                        cleanup_errors.append(message)
+                        print(f"SHUTDOWN WARNING: {message}")
+                    else:
+                        # Clear all aliases only after close returned normally.
+                        for candidate, _candidate_label in model_attributes:
+                            if getattr(application.state, candidate, None) is model:
+                                setattr(application.state, candidate, None)
+                        print(f"{label.capitalize()} unloaded.")
         finally:
             generation_lock.release()
+
+        if cleanup_errors:
+            print(
+                "\nModelChat shutdown finished with cleanup warning(s). "
+                "See the runtime log for details."
+            )
+        else:
+            print("\nModelChat shutdown complete. All loaded models were unloaded.")
 
 app = FastAPI(
     title="Local GGUF Chat",

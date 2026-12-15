@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import threading
 import time
@@ -323,6 +324,14 @@ def analyze_model_endpoint(
                 "model_info": model_info,
             }
             request.app.state.gguf_analysis_cache = cache
+            try:
+                from .model_locations import remember_model_location
+
+                remember_model_location("chat", model_path)
+            except (OSError, RuntimeError, ValueError):
+                logging.getLogger("modelchat.models").exception(
+                    "Could not remember the selected chat-model location: %s", model_path
+                )
 
         if registry is not None and operation_id:
             if not registry.apply_if_not_cancelled(operation_id, publish_analysis):

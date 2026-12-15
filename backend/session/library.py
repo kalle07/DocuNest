@@ -52,6 +52,32 @@ class SessionLibraryMixin:
                 self._ensure_chat_locked(chat_id, title=title)
                 return dict(self._chats[chat_id])
 
+    def get_chat_metadata(self, chat_id: str) -> dict[str, Any] | None:
+            """Return chat metadata without creating or changing the chat."""
+            with self._lock:
+                metadata = self._chats.get(str(chat_id))
+                return dict(metadata) if metadata is not None else None
+
+    def get_chat_folder_id(self, chat_id: str) -> str | None:
+            """Return the topic/folder directly containing a chat, if any."""
+            with self._lock:
+                metadata = self._chats.get(str(chat_id))
+                folder_id = metadata.get("folder_id") if metadata else None
+                return str(folder_id) if folder_id else None
+
+    def get_chat_ids_for_folder(self, folder_id: str) -> list[str]:
+            """Return chats directly owned by a topic, in stable creation order."""
+            with self._lock:
+                matching = [
+                    (chat_id, chat)
+                    for chat_id, chat in self._chats.items()
+                    if chat.get("folder_id") == str(folder_id)
+                ]
+                # Python's sort is stable, so chats created in the same
+                # timestamp second retain their SessionStore insertion order.
+                matching.sort(key=lambda item: item[1].get("created_at", ""))
+                return [chat_id for chat_id, _chat in matching]
+
     def create_folder(self, name: str, *, parent_id: str | None = None) -> dict[str, Any]:
             """Create a folder at the root or inside another folder."""
             clean_name = _clean_title(name, fallback="")
@@ -195,6 +221,7 @@ class SessionLibraryMixin:
                     "id": folder_id,
                     "deleted": True,
                     "deleted_folders": len(folder_ids),
+                    "deleted_folder_ids": sorted(folder_ids),
                     "deleted_chats": len(chat_ids),
                     "deleted_chat_ids": chat_ids,
                 }

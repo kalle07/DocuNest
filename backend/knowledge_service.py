@@ -12,8 +12,8 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .knowledge_common import LANCEDB_PATH, KNOWLEDGE_ROOT, _sha256_file
-from .model_paths import KNOWLEDGE_MODELS_DIR
-from .embedder_registry import build_embedder_identity, cached_embedder_sha256
+from .model_paths import KNOWLEDGE_MODELS_DIR, find_model_file
+from .embedder_registry import build_embedder_identity
 from .concurrency import ReadWriteLock
 from .knowledge_store import KnowledgeStore
 from .knowledge_models import KnowledgeModelMixin
@@ -48,6 +48,8 @@ class KnowledgeService(
         self.embedder_requested_gpu_layers: int | None = None
         self.reranker: Any = None
         self.reranker_path: str | None = None
+        self.reranker_name: str | None = None
+        self._knowledge_model_name_cache: dict[str, str] = {}
         self.reranker_gpu_layers: int | None = None
         self.reranker_requested_gpu_layers: int | None = None
         self.embedder_lock = threading.RLock()
@@ -107,13 +109,20 @@ class KnowledgeService(
         operation_commit: Callable[[Callable[[], None]], bool] | None = None,
         operation_progress: Callable[[dict[str, Any]], None] | None = None,
     ) -> dict[str, Any]:
-        """Register a GGUF with cancellable metadata and SHA-256 inspection."""
+        """Register a GGUF by its verified content SHA-256 and embedding configuration."""
         if not self.registry_enabled:
             raise RuntimeError("The embedder registry is available only on the application-managed store.")
         if callable(operation_check):
             operation_check()
+        resolved_path = Path(model_path).expanduser().resolve(strict=True)
+        if not resolved_path.is_file() or resolved_path.suffix.casefold() != ".gguf":
+            raise ValueError("The embedder must be an existing GGUF file.")
+
+        # Register by verified content SHA-256 + vector-affecting configuration,
+        # never by filename alone. Two different GGUF files can share a name;
+        # they must not share an embedding database.
         record = build_embedder_identity(
-            model_path,
+            resolved_path,
             embedding_config=embedding_config,
             cancel_check=operation_check,
             progress_callback=operation_progress,
@@ -132,6 +141,16 @@ class KnowledgeService(
                 raise OperationCancelledError("Embedder registration was cancelled before it could be saved.")
         else:
             persist_registration()
+        try:
+            from .model_locations import remember_model_location
+
+            remember_model_location("embedder", str(resolved_path))
+        except (OSError, RuntimeError, ValueError, KeyError):
+            import logging
+
+            logging.getLogger("modelchat.models").exception(
+                "Could not remember the selected embedding-model location."
+            )
         return {key: value for key, value in result.items() if key != "metadata"}
 
     def list_embedders(self) -> list[dict[str, Any]]:
@@ -624,38 +643,29 @@ class KnowledgeService(
         operation_check: Callable[[], None] | None = None,
         operation_progress: Callable[[dict[str, Any]], None] | None = None,
     ) -> tuple[Path, dict[str, Any], str]:
-        """Resolve a registered GGUF and repair its stored path after a verified move."""
+        """Resolve a registered GGUF by filename and repair its saved path."""
         stored_path = Path(str(embedder["model_path"])).expanduser().resolve()
-        model_path = stored_path
-        if not model_path.is_file():
-            moved_candidate = KNOWLEDGE_MODELS_DIR / stored_path.name
-            if not moved_candidate.is_file():
-                raise FileNotFoundError(
-                    f"Registered embedder file is missing: {stored_path}. "
-                    f"Also checked the default folder: {moved_candidate.parent}"
-                )
-            model_path = moved_candidate.resolve()
+        model_path: Path | None = None
+
+        # The built-in BGE-M3 always prefers the canonical per-user model folder.
+        # This repairs old project-specific paths even when the stale file still exists.
+        if stored_path.name.casefold() == "bge-m3.f16.gguf":
+            model_path = find_model_file(KNOWLEDGE_MODELS_DIR, stored_path.name)
+        if model_path is None and stored_path.is_file():
+            model_path = stored_path
+        if model_path is None:
+            model_path = find_model_file(KNOWLEDGE_MODELS_DIR, stored_path.name)
+        if model_path is None:
+            raise FileNotFoundError(
+                f"Registered embedder file is missing: {stored_path.name}. "
+                f"Also checked the default folder: {KNOWLEDGE_MODELS_DIR}. "
+                "Place the file there or select it in Knowledge > Browse."
+            )
 
         if callable(operation_progress):
             operation_progress({
-                "stage": "verifying_registered_file", "model_path": str(model_path),
+                "stage": "resolving_registered_file", "model_path": str(model_path),
             })
-        current_sha = cached_embedder_sha256(
-            model_path, cancel_check=operation_check,
-            progress_callback=operation_progress,
-        )
-        expected_sha = str(embedder["file_sha256"])
-        if current_sha != expected_sha:
-            if model_path != stored_path:
-                raise ValueError(
-                    f"A GGUF named '{model_path.name}' was found in the default embedder folder, "
-                    "but its SHA-256 does not match the registered model. Re-register the intended GGUF."
-                )
-            raise ValueError(
-                "The registered embedder file has changed since registration. "
-                "Re-register the GGUF; existing vectors will not be used with a different file."
-            )
-
         if model_path != stored_path:
             updated_embedder = self.store.update_embedder_model_path(
                 str(embedder["id"]), str(model_path),
@@ -663,7 +673,7 @@ class KnowledgeService(
             if updated_embedder is None:
                 raise RuntimeError("The registered embedder disappeared while repairing its model path.")
             embedder = updated_embedder
-        return model_path, embedder, current_sha
+        return model_path, embedder, ""
 
 
     def _activate_library_locked(
@@ -690,7 +700,7 @@ class KnowledgeService(
             operation_progress({
                 "stage": "registered_profile_found", "embedder_name": embedder.get("model_name"),
             })
-        model_path, embedder, current_sha = self._resolve_registered_embedder_path(
+        model_path, embedder, _legacy_identity_token = self._resolve_registered_embedder_path(
             embedder, operation_check=operation_check,
             operation_progress=operation_progress,
         )
@@ -758,7 +768,7 @@ class KnowledgeService(
             "embedder_id": embedder_id,
             "embedder_name": embedder["model_name"],
             "model_path": str(model_path),
-            "sha256": embedder["file_sha256"],
+            "model_filename": model_path.name,
             "database_path": str(self.vector_path),
             "embedding_dimension": self.embedder_dimension,
             "gpu_layers": self.embedder_gpu_layers,
@@ -784,6 +794,15 @@ class KnowledgeService(
         elif self.active_library_id != library_id:
             self.active_library_id = library_id
             self.store.set_setting("active_library_id", library_id)
+
+    def bind_session_store(self, session_store: Any) -> None:
+        """Bind the persistent chat library for standalone/topic context routing."""
+        resolver = getattr(session_store, "get_chat_folder_id", None)
+        members_resolver = getattr(session_store, "get_chat_ids_for_folder", None)
+        self.store.set_chat_folder_resolver(
+            resolver if callable(resolver) else None,
+            members_resolver if callable(members_resolver) else None,
+        )
 
     def get_chat_settings(self, chat_id: str) -> dict[str, Any]:
         """Read saved Knowledge settings without requiring model availability.

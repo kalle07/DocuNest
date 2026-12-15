@@ -28,6 +28,7 @@ class KnowledgeStoreDatabase:
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
+        self._chat_folder_resolver = None
         self._initialize()
 
     @contextmanager
@@ -157,6 +158,40 @@ class KnowledgeStoreDatabase:
             selected INTEGER NOT NULL DEFAULT 1 CHECK(selected IN (0,1)),
             updated_at TEXT NOT NULL,
             PRIMARY KEY(chat_id, document_id, embedding_model, chunker_version)
+        );
+        -- Retrieval settings are owned by either one standalone chat or one
+        -- chat-library topic (folder). Chats in the same topic resolve to the
+        -- same context and therefore share library and file selections.
+        CREATE TABLE IF NOT EXISTS retrieval_contexts (
+            id TEXT PRIMARY KEY,
+            owner_type TEXT NOT NULL CHECK(owner_type IN ('chat','topic')),
+            owner_id TEXT NOT NULL,
+            library_id TEXT REFERENCES libraries(id) ON DELETE SET NULL,
+            enabled INTEGER NOT NULL DEFAULT 0,
+            use_reranker INTEGER NOT NULL DEFAULT 1,
+            candidate_count INTEGER NOT NULL DEFAULT 30,
+            result_count INTEGER NOT NULL DEFAULT 6,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            UNIQUE(owner_type, owner_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_retrieval_context_owner
+            ON retrieval_contexts(owner_type, owner_id);
+        CREATE TABLE IF NOT EXISTS retrieval_context_selection (
+            context_id TEXT NOT NULL REFERENCES retrieval_contexts(id) ON DELETE CASCADE,
+            item_type TEXT NOT NULL CHECK(item_type IN ('topic','document')),
+            item_id TEXT NOT NULL,
+            selected INTEGER NOT NULL CHECK(selected IN (0,1)),
+            PRIMARY KEY(context_id, item_type, item_id)
+        );
+        CREATE TABLE IF NOT EXISTS retrieval_context_profiles (
+            context_id TEXT NOT NULL REFERENCES retrieval_contexts(id) ON DELETE CASCADE,
+            document_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+            embedding_model TEXT NOT NULL,
+            chunker_version TEXT NOT NULL,
+            selected INTEGER NOT NULL DEFAULT 1 CHECK(selected IN (0,1)),
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY(context_id, document_id, embedding_model, chunker_version)
         );
         CREATE TABLE IF NOT EXISTS index_jobs (
             id TEXT PRIMARY KEY, status TEXT NOT NULL, total_items INTEGER NOT NULL DEFAULT 0,
@@ -362,3 +397,21 @@ class KnowledgeStoreDatabase:
                     "INSERT INTO libraries(id,name,created_at,updated_at) VALUES(?,?,?,?)",
                     ("default", "Default Library", now, now),
                 )
+            # Imported-source hashes are duplicate-detection metadata, not
+            # permanent ownership records. Remove stale identities left by an
+            # earlier clear/delete operation. Keep rows for source or parsed
+            # text files that are still attached to at least one library.
+            connection.execute(
+                "DELETE FROM imported_sources WHERE NOT EXISTS ("
+                "SELECT 1 FROM documents d JOIN library_documents ld ON ld.document_id=d.id "
+                "WHERE imported_sources.path=d.source_path OR imported_sources.path=d.text_path)"
+            )
+            # One-time-in-effect cleanup on every open: source identity rows are
+            # duplicate-index metadata, not permanent file ownership. Retain
+            # identities only while a document remains attached to a library.
+            # Original imported PDF/TXT bytes are deliberately left on disk.
+            connection.execute(
+                "DELETE FROM imported_sources WHERE NOT EXISTS ("
+                "SELECT 1 FROM documents d JOIN library_documents ld ON ld.document_id=d.id "
+                "WHERE imported_sources.path=d.source_path OR imported_sources.path=d.text_path)"
+            )

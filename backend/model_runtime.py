@@ -162,9 +162,25 @@ def _load_model_in_background(
     terminal_outcome = "failed"
     terminal_message = "Model loading failed."
     final_load_status = "unloaded"
+    existing_model_preserved = True
     GPU_LIFECYCLE_LOCK.acquire()
 
     try:
+        _check_model_operation(application, operation_id)
+        application.state.load_status = "loading"
+        application.state.load_phase = "verifying_model_file"
+        _set_model_operation_phase(
+            application, operation_id, "verifying_model_file",
+            message="Checking the model SHA-256 (cached when the file metadata is unchanged).",
+        )
+        from .model_file_hashes import get_model_file_sha256
+
+        # Verify before unloading a currently working model. The hash cache
+        # avoids rereading large GGUFs unless their filesystem identity changes.
+        get_model_file_sha256(
+            model_path,
+            cancel_check=lambda: _check_model_operation(application, operation_id),
+        )
         _check_model_operation(application, operation_id)
         existing_model = getattr(application.state, "model", None)
         if unload_existing and existing_model is not None:
@@ -185,6 +201,9 @@ def _load_model_in_background(
                         f"Model replacement {operation_id} was cancelled before closing the current model."
                     )
             print("Unloading currently loaded model before replacement...")
+            # From this point onward the previous model may be partially closed
+            # if native cleanup raises, so it must not be reported as ready.
+            existing_model_preserved = False
             # Native close cannot be interrupted. A Stop received here is
             # honored immediately after close, before a replacement is built.
             existing_model.close()
@@ -371,7 +390,11 @@ def _load_model_in_background(
         application.state.requested_model_info = None
         application.state.load_phase = "failed"
         terminal_message = application.state.load_error
-        final_load_status = "error"
+        final_load_status = (
+            "ready"
+            if existing_model_preserved and getattr(application.state, "model", None) is not None
+            else "error"
+        )
         terminal_outcome = "failed"
         print(f"\nMODEL LOAD FAILED: {application.state.load_error}")
     finally:
@@ -537,10 +560,94 @@ def _unload_model_in_background(
                 print(f"WARNING: Could not finalize unload operation: {finish_error}")
 
 
+def _restore_default_chat_model_on_startup(application: FastAPI) -> dict[str, Any]:
+    """Load the suggested LFM chat GGUF when it exists in the default folder."""
+    from .model_downloads import suggested_model
+    from .model.gguf_inspector import inspect_gguf_model
+    from .model_paths import find_model_file
+
+    suggested = suggested_model("chat")
+    model_path = find_model_file(suggested.destination_dir, suggested.filename)
+    if model_path is None:
+        print(
+            f"Default chat model not found: {suggested.filename} "
+            f"(checked {suggested.destination_dir}). No chat model was auto-loaded."
+        )
+        return {"status": "not_found", "model_path": None}
+
+    if getattr(application.state, "model", None) is not None:
+        return {
+            "status": "already_loaded",
+            "model_path": getattr(application.state, "model_path", None),
+        }
+
+    from .model_file_hashes import get_model_file_sha256
+
+    print(f"Verifying default chat model SHA-256: {model_path}")
+    get_model_file_sha256(model_path)
+    print(f"Inspecting default chat model metadata: {model_path}")
+    model_info = inspect_gguf_model(str(model_path))
+    defaults = model_info.get("defaults")
+    if not isinstance(defaults, dict):
+        raise RuntimeError("The GGUF inspector did not return initial runtime settings.")
+    runtime_settings = dict(defaults)
+    training_context = model_info.get("training_context_length")
+    if not isinstance(training_context, int) or training_context < 256:
+        raise RuntimeError(
+            "The default chat GGUF has no valid n_ctx_train; automatic loading was refused."
+        )
+    runtime_settings["training_context_length"] = training_context
+    runtime_settings["n_ctx"] = min(
+        int(runtime_settings.get("n_ctx") or 16_384), training_context
+    )
+
+    with application.state.lifecycle_lock:
+        current = getattr(application.state, "load_status", "unloaded")
+        if current == "ready" and getattr(application.state, "model", None) is not None:
+            return {
+                "status": "already_loaded",
+                "model_path": getattr(application.state, "model_path", None),
+            }
+        if current in {"loading", "unloading"}:
+            raise RuntimeError(
+                f"Cannot auto-load the default chat model while model status is {current!r}."
+            )
+        _start_model_load(application, str(model_path), runtime_settings, model_info)
+
+    finished = getattr(application.state, "load_finished", None)
+    if finished is not None:
+        finished.wait()
+    final_status = getattr(application.state, "load_status", "error")
+    if final_status != "ready":
+        detail = getattr(application.state, "load_error", None) or "Unknown chat-model load error."
+        raise RuntimeError(f"Automatic chat-model loading failed: {detail}")
+
+    try:
+        from .model_locations import remember_model_location
+
+        remember_model_location("chat", model_path)
+    except (OSError, RuntimeError, ValueError, KeyError):
+        import logging
+
+        logging.getLogger(__name__).exception(
+            "Could not remember the automatically loaded chat-model path."
+        )
+    print(f"Default chat model loaded automatically: {model_path.name}")
+    return {"status": "loaded", "model_path": str(model_path)}
+
+
 def _restore_knowledge_models_on_startup(
     application: FastAPI, knowledge_service: Any,
 ) -> dict[str, dict[str, Any]]:
-    """Restore BGE models without racing a concurrent Qwen load/unload."""
+    """Load the default chat model first, then restore Knowledge models serially."""
+    try:
+        _restore_default_chat_model_on_startup(application)
+    except Exception as exc:
+        import logging
+
+        logging.getLogger(__name__).exception(
+            "Could not automatically load the default chat model: %s", exc
+        )
     while True:
         status = getattr(application.state, "load_status", "unloaded")
         if status in {"loading", "unloading"}:

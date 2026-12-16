@@ -1,4 +1,5 @@
 
+<img width="256" height="256" alt="grafik" src="https://github.com/user-attachments/assets/d962a2d2-e0c7-423d-a0aa-aba4b0c5df98" />
 # EXE install ONLY FOR WINDOWS 10+ and NVIDIA RTX GPU ... for now (~500B)
 https://github.com/kalle07/DocuNest/releases/download/alpha-1/DocuNest-Setup-alpha-1.0.0.exe
 

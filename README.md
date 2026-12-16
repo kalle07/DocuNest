@@ -22,15 +22,15 @@ This guide takes you from the first launch to your first question using your doc
 <br>
 If you’d prefer to do it manually, follow steps 1–2.
 
-## 1. Prepare the ModelChat folder
+## 1. Prepare the Docunest folder
 
-1. Create a folder wherever you want to keep ModelChat, for example `C:\ModelChat`.
-2. Copy `ModelChat.exe` into that folder.
+1. Create a folder wherever you want to keep Docunest, for example `C:\Docunest`.
+2. Copy `Docunest.exe` into that folder.
 3. Create the following model folders:
 
 ```text
-C:\ModelChat\
-    ModelChat.exe
+C:\Docunest\
+    Docunest.exe
     models\
         llm\
         embedder\

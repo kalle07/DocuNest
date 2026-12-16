@@ -3,7 +3,7 @@
 Let DocuNest do the reading and find the answers for you!
 Chat with your own AI, search through your documents and get answers in a matter of seconds.
 Your AI. Your documents. Your computer. Your knowledge!</b><br>
-If you need a exact word or phrase search watch my txt-snippet repo<br><br>
+If you need to search for a specific word or phrase, have a look at my repository of text snippets.<br><br>
 
 
 **EXE install ONLY FOR WINDOWS 10+ and NVIDIA RTX GPU ...** <br>

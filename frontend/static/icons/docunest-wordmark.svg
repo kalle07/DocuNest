@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="650" height="160" viewBox="0 0 650 160" role="img" aria-labelledby="title desc">
+  <title id="title">DocuNest</title>
+  <desc id="desc">DocuNest document-in-a-nest app mark and wordmark.</desc>
+  <image href="docunest-mark.png" x="8" y="14" width="132" height="132"/>
+  <text x="165" y="108" font-family="Inter, Segoe UI, sans-serif" font-size="78" font-weight="700" letter-spacing="-3" fill="#F4F2FF">Docu<tspan fill="#FFC34E">Nest</tspan></text>
+</svg>

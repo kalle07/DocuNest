@@ -30,11 +30,12 @@ button { cursor: pointer; }
   background: rgba(25, 28, 35, .92);
 }
 .brand { display: flex; align-items: center; gap: 13px; min-width: 0; }
-.brand-mark { width: 40px; height: 40px; border-radius: 13px; display: grid; place-items: center;
-  background: linear-gradient(145deg, #8f9fff, #596be1); color: #101320; font-weight: 800; letter-spacing: -.08em; }
+.brand-mark { display: block; flex: 0 0 44px; width: 44px; height: 44px; object-fit: cover;
+  border-radius: 12px; box-shadow: 0 3px 12px rgba(0, 0, 0, .28); }
 .brand-details { display: flex; align-items: center; flex-wrap: wrap; gap: 12px 18px; min-width: 0; }
 .model-actions { display: flex; align-items: center; gap: 7px; }
-.brand-title { font-weight: 680; letter-spacing: -.02em; }
+.brand-title { font-size: 19px; font-weight: 720; letter-spacing: -.035em; color: #f4f2ff; }
+.brand-title-accent { color: #ffc34e; }
 .brand-subtitle { color: var(--muted); font-size: 12px; margin-top: 3px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 52vw; }
 .toolbar { display: flex; align-items: center; gap: 15px; }
 .think-control { display: flex; align-items: center; gap: 9px; color: var(--muted); font-size: 13px; }
@@ -217,7 +218,7 @@ button { cursor: pointer; }
 
 @media (max-width: 680px) {
   .topbar { padding: 9px 14px; min-height: 68px; flex-wrap: wrap; align-items: flex-start; }
-  .brand-mark { width: 35px; height: 35px; }
+  .brand-mark { flex-basis: 38px; width: 38px; height: 38px; }
   .brand-subtitle { max-width: 36vw; }
   .brand { gap: 9px; }
   .brand-details { gap: 7px; flex-direction: column; align-items: flex-start; }

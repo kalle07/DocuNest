@@ -4,8 +4,12 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark light">
-  <title>Local GGUF Chat</title>
-  <link rel="stylesheet" href="/static/style.css?v=60">
+  <title>DocuNest — Local Document Workspace</title>
+  <meta name="theme-color" content="#24104d">
+  <link rel="icon" type="image/x-icon" href="/static/icons/docunest.ico?v=1">
+  <link rel="icon" type="image/png" sizes="48x48" href="/static/icons/docunest-48.png?v=1">
+  <link rel="apple-touch-icon" href="/static/icons/docunest-128.png?v=1">
+  <link rel="stylesheet" href="/static/style.css?v=61">
 
   <script>
     window.MathJax = {
@@ -46,10 +50,10 @@
   <div class="app-shell">
     <header class="topbar">
       <div class="brand">
-        <div class="brand-mark">GG</div>
+        <img class="brand-mark" src="/static/icons/docunest-48.png?v=1" alt="" aria-hidden="true">
         <div class="brand-details">
           <div>
-            <div class="brand-title">Local GGUF Chat</div>
+            <div class="brand-title">Docu<span class="brand-title-accent">Nest</span></div>
             <div id="model-status" class="brand-subtitle">Connecting to local server…</div>
           </div>
           <div class="model-actions">
@@ -132,7 +136,7 @@
           </div>
           <div class="knowledge-card knowledge-import-card">
             <h3>Selected files</h3>
-            <p class="knowledge-import-help">Add PDFs, TXT files or folders. You can also drag PDF/TXT files directly into the table. Dropped files are copied into ModelChat's imports folder; originals stay untouched.</p>
+            <p class="knowledge-import-help">Add PDFs, TXT files or folders. You can also drag PDF/TXT files directly into the table. Dropped files are copied into the application's imports folder; originals stay untouched.</p>
             <div class="knowledge-target-grid">
               <label class="setting-field" title="Selecting a target library activates its assigned embedder and prepares it for parsing/embedding.">Target library<select id="ingest-library"></select></label>
               <label class="setting-field">Target topic<select id="ingest-topic"><option value="">Library root (unassigned)</option></select></label>

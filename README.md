@@ -1,5 +1,4 @@
 
-<img width="256" height="256" alt="grafik" src="https://github.com/user-attachments/assets/d962a2d2-e0c7-423d-a0aa-aba4b0c5df98" />
 # EXE install ONLY FOR WINDOWS 10+ and NVIDIA RTX GPU ... for now (~500B)
 https://github.com/kalle07/DocuNest/releases/download/alpha-1/DocuNest-Setup-alpha-1.0.0.exe
 
@@ -7,6 +6,7 @@ The ‘Code’ also focuses on Windows – sorry, those days of it being exclusi
 This project is linked to SimpleRAG – which, whilst being more compatible with other platforms, is based on a slightly different GUI.<br><br>
 
 # DocuNest — First-Use Guide
+<img width="128" height="128" alt="grafik" src="https://github.com/user-attachments/assets/3b36b255-0a5d-4cfd-b7b3-1d2e39a7dec6" />
 
 DocuNest lets you chat with a local GGUF language model and, optionally, retrieve information from your own PDF and TXT documents. The language model, embedding model and documents are managed separately.
 

@@ -9,9 +9,11 @@ pyarrow>=18
 numpy>=1.26
 pymupdf<=1.28.2
 psutil>=5.9
+jinja2
+diskcache
 
 
-# set "PATH=%PATH%;c:\Program Files\Inno Setup 7"
+# for exe compiling need install INNO and  set "PATH=%PATH%;c:\Program Files\Inno Setup 7"
 
 # download
 # https://github.com/JamePeng/llama-cpp-python/releases/download/v0.4.10-cu128-win-20261205/llama_cpp_python-0.4.10+cu128-cp312-cp312-win_amd64.whl

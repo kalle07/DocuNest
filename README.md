@@ -1,5 +1,5 @@
 
-# EXE install ONLY FOR WINDOWS 10+ and NVIDIA RTX GPU ... <br>
+** EXE install ONLY FOR WINDOWS 10+ and NVIDIA RTX GPU ...** <br>
 (~500B) + ~3GB Models<br>
 https://github.com/kalle07/DocuNest/releases/download/alpha-1/DocuNest-Setup-alpha-1.0.0.exe
 

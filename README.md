@@ -57,8 +57,8 @@ Use **GGUF** files for these models. An embedding model is not a chat model, and
 Example folder layout:
 
 ```text
-C:\ModelChat\
-    ModelChat.exe
+C:\Docunest\
+    Docunest.exe
     models\
         llm\
             your-chat-model.gguf
@@ -69,10 +69,10 @@ C:\ModelChat\
 
 The filenames above are examples. Use the actual filenames you downloaded.
 
-## 3. Start ModelChat and load the chat model (first starts automatic)
+## 3. Start Docunest and load the chat model (first starts automatic)
 
-1. Double-click `ModelChat.exe`.
-2. ModelChat starts its local web interface and opens it in your browser. Keep the application running while you use the browser interface.
+1. Double-click `Docunest.exe`.
+2. Docunest starts its local web interface and opens it in your browser. Keep the application running while you use the browser interface.
 3. In the top-left area, click **Open GGUF...**.
 4. Select your chat / instruct model, for example the file in `models\llm\`.
 5. Wait until the model is loaded. The top-left status should no longer say **Model unloaded**.
@@ -123,7 +123,7 @@ In the **Selected files** section:
 3. Click **Add PDF/TXT files** to select individual files, or **Add folder** to add files from a folder. You can also drag PDF or TXT files into the table.
 4. Check the file list and make sure the intended files are present.
 
-ModelChat copies imported files into its own imports area. The original files are left untouched.
+Docunest copies imported files into its own imports area. The original files are left untouched.
 
 The table displays processing information such as pages, progress, status, word count, images, drawings and formulas, where applicable.
 
@@ -137,7 +137,7 @@ For a first import, use **PARSE AND EMBED**.
 
 The initial chunk settings are **Chunk size (characters): 1500** and **Overlap (characters): 150** in the shown interface. Leave these values unchanged for your first test; you can tune them later if you have a reason to do so.
 
-Click **PARSE AND EMBED** and let the job finish. Do not close ModelChat while the job is running. When processing is complete, the documents should appear in the library contents with their chunk counts.
+Click **PARSE AND EMBED** and let the job finish. Do not close Docunest while the job is running. When processing is complete, the documents should appear in the library contents with their chunk counts.
 
 ## 9. Enable Knowledge in Chat
 
@@ -149,11 +149,10 @@ Return to the Chat screen using the close button in the Knowledge window.
 4. Start a **New chat** for your first test, or use an existing conversation.
 5. Ask a question that can be answered from the imported documents.
 
-Example:
+Ask a spezif question to your document!
+It is not possible to summarise a lengthy document!
 
-> Summarize the main points about [your subject] in the selected documents. Distinguish what the documents state from anything that is not covered.
-
-The **Generate 3 search questions first** option is available for questions that may benefit from several search formulations. Leave it unchecked for your first simple test.
+The **Generate 3 search questions first** is only optional and is available for questions that may benefit from several search formulations. Leave it unchecked for your first simple test.
 
 ## 10. Review the retrieved snippets
 

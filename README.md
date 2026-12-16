@@ -1,6 +1,6 @@
 
 <b>Do you have countless PDF and text files but can’t find what you need?
-Let ModelChat do the reading and find the answers for you!
+Let DocuNest do the reading and find the answers for you!
 Chat with your own AI, search through your documents and get answers in a matter of seconds.
 Your AI. Your documents. Your computer. Your knowledge!</b><br><br>
 

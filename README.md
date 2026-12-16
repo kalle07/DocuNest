@@ -220,9 +220,11 @@ Keep these roles in mind:
 Loading a chat model alone does not index your PDFs. Adding PDFs alone does not make them searchable. For document-based answers, the files must be parsed and embedded, and Knowledge must be enabled in Chat.
 
 ---
+
 <br>
 📥 Downloads: <!--download-count-->000<!--/download-count--> 
 <br>
+
 ---
 
 ## Disclaimer

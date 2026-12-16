@@ -66,6 +66,17 @@ class RetrievalPipelineMixin:
             candidate_count = max(result_count, min(100, max(1, int(candidate_count))))
         except (TypeError, ValueError) as exc:
             raise ValueError("Knowledge candidate_count and result_count must be integers.") from exc
+        if use_reranker and self.reranker is None:
+            try:
+                self.ensure_reranker_loaded()
+            except Exception:
+                # Reranking remains optional: preserve vector-only retrieval
+                # when the saved reranker is unavailable or cannot initialize.
+                import logging
+
+                logging.getLogger(__name__).exception(
+                    "Could not lazily reload the saved reranker; continuing without reranking."
+                )
         reranker_loaded = self.reranker is not None
         reranker_used = bool(use_reranker and reranker_loaded)
         # The embedder retrieves only the final Top-K when reranking is off or

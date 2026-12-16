@@ -101,6 +101,14 @@ class IngestionJobsMixin:
                     message="Application is shutting down; ingestion job was not queued.",
                 )
                 raise RuntimeError("The application is shutting down; new ingestion jobs are not accepted.")
+            if self._bulk_unload_in_progress:
+                self.store.update_job(
+                    job_id, status="failed", phase="failed",
+                    message="Model unload is in progress; ingestion job was not queued.",
+                )
+                raise RuntimeError(
+                    "Model unload is in progress. Retry the ingestion job after models have been unloaded."
+                )
             self._job_cancel_events[job_id] = cancel_event
             if operation_context is not None:
                 self._job_operation_contexts[job_id] = operation_context

@@ -535,10 +535,10 @@ def _authorize_local_file_manager_helper(request: Request) -> None:
     """Require both a loopback client and the per-user native-helper token."""
     _require_loopback_file_manager_request(request)
     expected = read_import_helper_token(helper_state_root())
-    supplied = request.headers.get("X-ModelChat-Import-Token", "")
+    supplied = request.headers.get("X-DocuNest-Import-Token", "")
     if not expected or not supplied or not hmac.compare_digest(expected, supplied):
         raise HTTPException(status_code=403, detail=(
-            "The ModelChat file-manager helper is not authorized. Start ModelChat and reinstall/update "
+            "The DocuNest file-manager helper is not authorized. Start DocuNest and reinstall/update "
             "the file-manager integration if the token file is missing."
         ))
 
@@ -566,7 +566,7 @@ def knowledge_import_local_paths(
         "request_id": record["request_id"],
         "file_count": len(sources),
         "requires_duplicate_decision": bool(staged.get("requires_duplicate_decision")),
-        "message": "Import accepted. Complete any duplicate decisions in the ModelChat browser.",
+        "message": "Import accepted. Complete any duplicate decisions in the DocuNest browser.",
     }
 
 
@@ -760,7 +760,7 @@ def knowledge_browse(request: Request, kind: str = "documents") -> dict[str, Any
         except (OSError, RuntimeError, ValueError):
             import logging
 
-            logging.getLogger("modelchat.models").exception(
+            logging.getLogger("docunest.models").exception(
                 "Could not remember the selected %s model location: %s", kind, model_path
             )
         return {

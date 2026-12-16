@@ -7,10 +7,12 @@ gguf-parser
 lancedb>=0.17
 pyarrow>=18
 numpy>=1.26
-pymupdf>=1.24
+pymupdf<=1.28.2
 psutil>=5.9
 
 
-# need to install llama i suggest:
+# set "PATH=%PATH%;c:\Program Files\Inno Setup 7"
+
+# download
 # https://github.com/JamePeng/llama-cpp-python/releases/download/v0.4.10-cu128-win-20261205/llama_cpp_python-0.4.10+cu128-cp312-cp312-win_amd64.whl
 # python -m pip install llama_cpp_python-0.4.10+cu128-cp312-cp312-win_amd64.whl --force-reinstall --no-deps

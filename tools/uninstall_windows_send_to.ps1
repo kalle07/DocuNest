@@ -1,8 +1,8 @@
 $ErrorActionPreference = "Stop"
-$Target = Join-Path $env:APPDATA "Microsoft\Windows\SendTo\ModelChat Import.cmd"
+$Target = Join-Path $env:APPDATA "Microsoft\Windows\SendTo\DocuNest Import.cmd"
 if (Test-Path -LiteralPath $Target) {
     Remove-Item -LiteralPath $Target -Force
     Write-Host "Removed: $Target"
 } else {
-    Write-Host "ModelChat Send To integration is not installed."
+    Write-Host "DocuNest Send To integration is not installed."
 }

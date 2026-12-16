@@ -1,8 +1,9 @@
-"""Launch ModelChat's Tkinter control window and background local web server."""
+"""Launch DocuNest's Tkinter control window and background local web server."""
 
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import os
 from pathlib import Path
@@ -14,6 +15,8 @@ import threading
 import time
 import uuid
 import webbrowser
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
 from typing import Any, TextIO
 
 import uvicorn
@@ -26,7 +29,6 @@ from backend.model_downloads import (
     suggested_model,
 )
 from backend.model_locations import known_model_locations, remember_model_location
-from backend.model_paths import APP_ROOT, LEGACY_MODELS_ROOT
 from backend.storage.paths import APP_DATA_DIR
 
 
@@ -34,11 +36,17 @@ HOST = "127.0.0.1"
 PORT = 7777
 RUNTIME_LOG_MAX_BYTES = 5 * 1024 * 1024
 WINDOW_WIDTH = 610
-WINDOW_HEIGHT = 950
+WINDOW_HEIGHT = 970
 _RUNTIME_LOG_STREAM: TextIO | None = None
 
 
-# Gentle dark palette, kept local to the launcher so the browser UI is untouched.
+def _bundled_resource_path(relative_path: str) -> Path:
+    """Resolve a read-only app asset in source mode and PyInstaller onedir mode."""
+    bundle_root = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
+    return bundle_root / relative_path
+
+
+# Gentle dark palette coordinated with the browser interface.
 COLORS = {
     "window": "#171B22",
     "panel": "#202630",
@@ -116,7 +124,7 @@ def configure_runtime_temp_directory() -> Path:
     """Create a process-specific temp directory under persistent user data.
 
     PyInstaller onedir does not extract into a random _MEI folder. Runtime temp
-    files are instead scoped to this ModelChat process and removed on exit.
+    files are instead scoped to this DocuNest process and removed on exit.
     Stale per-process folders from crashes are removed when their PID is gone.
     """
     temp_root = APP_DATA_DIR / "temp"
@@ -134,7 +142,7 @@ def configure_runtime_temp_directory() -> Path:
             try:
                 shutil.rmtree(candidate)
             except OSError:
-                logging.getLogger("modelchat.desktop").warning(
+                logging.getLogger("docunest.desktop").warning(
                     "Could not remove stale temporary directory: %s",
                     candidate,
                     exc_info=True,
@@ -149,13 +157,13 @@ def configure_runtime_temp_directory() -> Path:
 
 
 def cleanup_runtime_temp_directory(path: Path) -> None:
-    """Remove only this process's ModelChat temporary directory."""
+    """Remove only this process's DocuNest temporary directory."""
     try:
         shutil.rmtree(path)
     except FileNotFoundError:
         return
     except OSError:
-        logging.getLogger("modelchat.desktop").warning(
+        logging.getLogger("docunest.desktop").warning(
             "Could not remove runtime temporary directory: %s", path, exc_info=True
         )
 
@@ -179,7 +187,7 @@ def configure_windowed_streams() -> Path:
     global _RUNTIME_LOG_STREAM
 
     log_directory = APP_DATA_DIR / "logs"
-    log_path = log_directory / "modelchat-runtime.log"
+    log_path = log_directory / "docunest-runtime.log"
     if sys.stdout is not None and sys.stderr is not None:
         return log_path
 
@@ -217,7 +225,39 @@ def _format_eta(seconds: float | None) -> str:
     return f"{seconds_part}s"
 
 
-class ModelChatDesktopApp:
+def _format_model_initialization_result(payload: dict[str, Any]) -> str:
+    """Build concise desktop feedback from the post-download model restore."""
+    labels = (
+        ("Chat", payload.get("chat")),
+        ("Embedder", (payload.get("knowledge") or {}).get("embedder")),
+        ("Reranker", (payload.get("knowledge") or {}).get("reranker")),
+    )
+    summaries: list[str] = []
+    failures: list[str] = []
+    for label, details in labels:
+        if not isinstance(details, dict):
+            continue
+        status = str(details.get("status") or "unknown")
+        readable = {
+            "loaded": "loaded",
+            "already_loaded": "already loaded",
+            "not_found": "not downloaded",
+            "failed": "failed",
+        }.get(status, status.replace("_", " "))
+        summaries.append(f"{label}: {readable}")
+        if status == "failed":
+            message = str(details.get("message") or "Unknown error")
+            failures.append(f"{label}: {message}")
+
+    if not summaries:
+        return str(payload.get("message") or "Model initialization finished.")
+    result = "Model initialization finished · " + " · ".join(summaries)
+    if failures:
+        result += " · " + " | ".join(failures)
+    return result
+
+
+class DocuNestDesktopApp:
     """Own the taskbar window, model downloads, and background Uvicorn server."""
 
     def __init__(self, *, host: str, port: int) -> None:
@@ -233,7 +273,7 @@ class ModelChatDesktopApp:
         self.url = f"http://{host}:{port}"
         self.data_directory = APP_DATA_DIR
         self.log_directory = APP_DATA_DIR / "logs"
-        self.log_path = self.log_directory / "modelchat-runtime.log"
+        self.log_path = self.log_directory / "docunest-runtime.log"
         self.exit_requested = False
         self.startup_error_shown = False
         self.server_error: BaseException | None = None
@@ -254,6 +294,10 @@ class ModelChatDesktopApp:
         self._download_session_keys: list[str] = []
         self._download_started_at = 0.0
         self._download_states: dict[str, dict[str, Any]] = {}
+        self._post_download_model_restore_active = False
+        self._post_download_model_restore_thread: threading.Thread | None = None
+        self._unload_models_active = False
+        self._unload_models_thread: threading.Thread | None = None
         self._available_model_locations: dict[str, Path] = {}
         self._last_model_location_refresh = 0.0
 
@@ -271,17 +315,36 @@ class ModelChatDesktopApp:
         )
         self.server_thread = threading.Thread(
             target=self._serve,
-            name="modelchat-uvicorn",
+            name="docunest-uvicorn",
             daemon=False,
         )
 
         self.root = tk.Tk()
-        self.root.title("ModelChat")
+        self.root.title("DocuNest")
+        self._tk_logo_image = None
+        logo_png = _bundled_resource_path("frontend/static/icons/docunest-48.png")
+        logo_ico = _bundled_resource_path("frontend/static/icons/docunest.ico")
+        try:
+            self._tk_logo_image = tk.PhotoImage(file=str(logo_png))
+        except tk.TclError:
+            logging.getLogger("docunest.desktop").warning(
+                "Could not load DocuNest window logo: %s", logo_png, exc_info=True
+            )
+        try:
+            if os.name == "nt" and logo_ico.is_file():
+                self.root.iconbitmap(bitmap=str(logo_ico), default=str(logo_ico))
+            elif self._tk_logo_image is not None:
+                self.root.iconphoto(True, self._tk_logo_image)
+        except tk.TclError:
+            logging.getLogger("docunest.desktop").warning(
+                "Could not set DocuNest window icon.", exc_info=True
+            )
         self.root.configure(bg=COLORS["window"])
         self.root.resizable(False, False)
         self._configure_window()
         self._build_interface(ttk)
         self._refresh_model_availability(force=True)
+        self._update_open_chat_button_state()
         self.root.protocol("WM_DELETE_WINDOW", self._confirm_exit)
         self._schedule_tk_callback("_poll_server_after_id", 250, self._poll_server)
         self._schedule_tk_callback(
@@ -307,6 +370,9 @@ class ModelChatDesktopApp:
             font=("Segoe UI", 9),
         )
         style.configure("Window.TFrame", background=COLORS["window"])
+        style.configure(
+            "Window.TLabel", background=COLORS["window"], foreground=COLORS["text"]
+        )
         style.configure("Card.TFrame", background=COLORS["panel"], relief="flat")
         style.configure(
             "Title.TLabel", background=COLORS["window"], foreground=COLORS["text"],
@@ -393,14 +459,17 @@ class ModelChatDesktopApp:
         outer.pack(fill="both", expand=True)
         outer.columnconfigure(1, weight=1)
 
-        logo = ttk.Label(outer, text="GG", style="Logo.TLabel", anchor="center")
+        if self._tk_logo_image is not None:
+            logo = ttk.Label(outer, image=self._tk_logo_image, style="Window.TLabel")
+        else:
+            logo = ttk.Label(outer, text="DN", style="Logo.TLabel", anchor="center")
         logo.grid(row=0, column=0, rowspan=2, sticky="nw", padx=(0, 11))
-        ttk.Label(outer, text="ModelChat", style="Title.TLabel").grid(
+        ttk.Label(outer, text="DocuNest", style="Title.TLabel").grid(
             row=0, column=1, sticky="sw"
         )
         ttk.Label(
             outer,
-            text="Local GGUF chat and document retrieval",
+            text="Local document workspace",
             style="Subtitle.TLabel",
         ).grid(row=1, column=1, sticky="nw", pady=(1, 0))
 
@@ -450,7 +519,7 @@ class ModelChatDesktopApp:
         self.open_chat_button.state(["disabled"])
         ttk.Button(
             action_row,
-            text="Open ModelChat Folder",
+            text="Open data folder",
             style="Secondary.TButton",
             command=self.open_data_folder,
         ).grid(row=0, column=1, sticky="ew", padx=(5, 0))
@@ -622,16 +691,33 @@ class ModelChatDesktopApp:
         footer.columnconfigure(0, weight=1)
         ttk.Label(
             footer,
-            text="Keep this window open while ModelChat is running.",
+            text="Keep this window open while DocuNest is running.",
             style="Hint.TLabel",
         ).grid(row=0, column=0, sticky="w")
+        self.unload_models_button = ttk.Button(
+            footer,
+            text="Unload models",
+            style="Secondary.TButton",
+            command=self.unload_all_models,
+            width=14,
+        )
+        self.unload_models_button.grid(row=0, column=1, sticky="e", padx=(6, 5))
+        self.unload_models_button.state(["disabled"])
         self.exit_button = ttk.Button(
             footer,
-            text="Exit ModelChat",
+            text="Exit DocuNest",
             style="Exit.TButton",
             command=self._confirm_exit,
         )
-        self.exit_button.grid(row=0, column=1, sticky="e")
+        self.exit_button.grid(row=0, column=2, sticky="e")
+        self.unload_models_status_var = self.tk.StringVar(value="")
+        self.unload_models_status_label = ttk.Label(
+            footer, textvariable=self.unload_models_status_var, style="Hint.TLabel",
+            wraplength=560, justify="left",
+        )
+        self.unload_models_status_label.grid(
+            row=1, column=0, columnspan=3, sticky="w", pady=(4, 0)
+        )
 
     def _refresh_model_availability(self, *, force: bool = False) -> None:
         """Refresh default and remembered user-selected model locations."""
@@ -641,20 +727,6 @@ class ModelChatDesktopApp:
         self._last_model_location_refresh = now
         known_locations = known_model_locations()
 
-        appdata_model_dirs = {
-            "chat": (
-                APP_DATA_DIR / "models" / "llm",
-                APP_DATA_DIR / "llm",
-            ),
-            "embedder": (
-                APP_DATA_DIR / "models" / "embedder",
-                APP_DATA_DIR / "embedder",
-            ),
-            "reranker": (
-                APP_DATA_DIR / "models" / "embedder",
-                APP_DATA_DIR / "embedder",
-            ),
-        }
         for key in ("chat", "embedder", "reranker"):
             model = suggested_model(key)
             remembered = known_locations.get(key)
@@ -672,20 +744,9 @@ class ModelChatDesktopApp:
                 and remembered_is_default_reranker_location
                 else None
             )
-            legacy_model_dirs = {
-                "chat": (LEGACY_MODELS_ROOT / "llm", APP_ROOT / "llm"),
-                "embedder": (LEGACY_MODELS_ROOT / "embedder", APP_ROOT / "embedder"),
-                # The default reranker must not resolve back into the old
-                # project/installer directory. Its target is AppData\Local.
-                "reranker": (),
-            }
-            candidates = (
-                model.destination,
-                *(directory / model.filename for directory in appdata_model_dirs[key]),
-                *(directory / model.filename for directory in legacy_model_dirs[key]),
-                APP_DATA_DIR / model.filename,
-                APP_ROOT / model.filename,
-            )
+            # Only canonical DocuNest folders and explicitly remembered user choices
+            # are considered. No project-adjacent or portable model folders.
+            candidates = (model.destination,)
             if found is None:
                 found = next((path.resolve() for path in candidates if path.is_file()), None)
             if found is not None and found.is_file():
@@ -702,21 +763,33 @@ class ModelChatDesktopApp:
                     control["button"].configure(text="Retry download")
                 else:
                     control["button"].configure(text="Download")
-                if not self._download_active and not self.exit_requested:
+                if (
+                    not self._download_active
+                    and not self._post_download_model_restore_active
+                    and not self.exit_requested
+                ):
                     control["button"].state(["!disabled"])
 
         self._update_download_buttons()
 
     def _update_download_buttons(self) -> None:
         """Enable only the model downloads that are currently available to fetch."""
-        can_start = not self._download_active and not self.exit_requested
+        can_start = (
+            not self._download_active
+            and not self._post_download_model_restore_active
+            and not self.exit_requested
+        )
         missing = [
             key for key in SUGGESTED_MODELS
             if key not in self._available_model_locations
             and self.download_controls[key]["button"].cget("text") != "Downloading…"
         ]
         self.download_all_button.state(["!disabled"] if can_start and missing else ["disabled"])
-        if self._download_active or self.exit_requested:
+        if (
+            self._download_active
+            or self._post_download_model_restore_active
+            or self.exit_requested
+        ):
             for control in self.download_controls.values():
                 control["button"].state(["disabled"])
         self.cancel_downloads_button.state(
@@ -729,11 +802,17 @@ class ModelChatDesktopApp:
             key for key in model_keys
             if key in SUGGESTED_MODELS and key not in self._available_model_locations
         ]
-        if not keys or self._download_active or self.exit_requested:
+        if (
+            not keys
+            or self._download_active
+            or self._post_download_model_restore_active
+            or self.exit_requested
+        ):
             return
 
         self._download_cancel_event = threading.Event()
         self._download_active = True
+        self._update_open_chat_button_state()
         self._download_session_keys = keys
         self._download_started_at = time.monotonic()
         self._download_threads = {}
@@ -759,7 +838,7 @@ class ModelChatDesktopApp:
             worker = threading.Thread(
                 target=self._download_model_worker,
                 args=(key,),
-                name=f"modelchat-download-{key}",
+                name=f"docunest-download-{key}",
                 daemon=True,
             )
             self._download_threads[key] = worker
@@ -810,14 +889,14 @@ class ModelChatDesktopApp:
             try:
                 remember_model_location(key, path)
             except (OSError, ValueError):
-                logging.getLogger("modelchat.desktop").exception(
+                logging.getLogger("docunest.desktop").exception(
                     "Could not persist the downloaded model location: %s", path
                 )
             self._download_events.put(("complete", key, str(path), path.stat().st_size))
         except DownloadCancelledError as exc:
             self._download_events.put(("cancelled", key, str(exc)))
         except Exception as exc:
-            logging.getLogger("modelchat.desktop").exception(
+            logging.getLogger("docunest.desktop").exception(
                 "Suggested model download failed: %s", key
             )
             self._download_events.put(("error", key, f"{type(exc).__name__}: {exc}"))
@@ -876,6 +955,39 @@ class ModelChatDesktopApp:
                 break
 
             event_type, key, *values = event
+            if event_type in {"models_initialized", "models_initialize_error"}:
+                self._post_download_model_restore_active = False
+                if event_type == "models_initialized":
+                    payload = values[0] if values and isinstance(values[0], dict) else {}
+                    self.total_download_label.configure(
+                        text=_format_model_initialization_result(payload)
+                    )
+                else:
+                    detail = str(values[0]) if values else "Unknown initialization error."
+                    self.total_download_label.configure(
+                        text=f"Downloads completed, but model initialization failed: {detail}"
+                    )
+                self._refresh_model_availability(force=True)
+                self._update_download_buttons()
+                self._update_open_chat_button_state()
+                continue
+
+            if event_type in {"models_unload_complete", "models_unload_error"}:
+                self._unload_models_active = False
+                if not self._tk_closing:
+                    self.unload_models_button.configure(text="Unload models")
+                    self.unload_models_button.state(
+                        ["!disabled"] if self.server.started and not self.exit_requested
+                        else ["disabled"]
+                    )
+                    message = str(values[0]) if values else "Model unload operation finished."
+                    self.unload_models_status_var.set(message)
+                    self.unload_models_status_label.configure(
+                        foreground=(COLORS["success"] if event_type == "models_unload_complete"
+                                    else COLORS["danger"])
+                    )
+                continue
+
             state = self._download_states.get(key)
             if state is None:
                 continue
@@ -923,6 +1035,11 @@ class ModelChatDesktopApp:
             else:
                 self.total_download_label.configure(text="All selected downloads completed.")
             self._refresh_model_availability(force=True)
+            if any(
+                self._download_states.get(key, {}).get("status") == "complete"
+                for key in self._download_session_keys
+            ):
+                self._start_post_download_model_initialization()
 
         if self.exit_requested and all(
             not thread.is_alive() for thread in self._download_threads.values()
@@ -954,8 +1071,91 @@ class ModelChatDesktopApp:
             )
         )
 
+    def _start_post_download_model_initialization(self) -> None:
+        """Ask the running backend to load/register models after downloads finish."""
+        if self.exit_requested or self._post_download_model_restore_active:
+            return
+        thread = self._post_download_model_restore_thread
+        if thread is not None and thread.is_alive():
+            return
+
+        self._post_download_model_restore_active = True
+        self._update_open_chat_button_state()
+        self.total_download_label.configure(
+            text="Downloads finished. Initializing downloaded models…"
+        )
+        self._update_download_buttons()
+        worker = threading.Thread(
+            target=self._post_download_model_initialization_worker,
+            name="docunest-post-download-model-init",
+            daemon=False,
+        )
+        self._post_download_model_restore_thread = worker
+        try:
+            worker.start()
+        except Exception as exc:
+            self._post_download_model_restore_active = False
+            self._download_events.put((
+                "models_initialize_error", None,
+                f"Could not start model initialization: {type(exc).__name__}: {exc}",
+            ))
+
+    def _post_download_model_initialization_worker(self) -> None:
+        """Retry the local endpoint until the server can restore new model files."""
+        endpoint = f"http://127.0.0.1:{self.port}/api/models/initialize-defaults"
+        request = Request(
+            endpoint,
+            data=b"{}",
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        deadline = time.monotonic() + 180.0
+        last_error = "The local server did not become ready."
+
+        while time.monotonic() < deadline:
+            if self.server_finished.is_set():
+                last_error = "The local DocuNest server stopped before model initialization."
+                break
+            try:
+                with urlopen(request, timeout=30) as response:
+                    payload = json.loads(response.read().decode("utf-8"))
+                if not isinstance(payload, dict):
+                    raise ValueError("The model initialization endpoint returned invalid data.")
+                self._download_events.put(("models_initialized", None, payload))
+                return
+            except HTTPError as exc:
+                try:
+                    error_payload = json.loads(exc.read().decode("utf-8"))
+                    last_error = str(error_payload.get("detail") or error_payload)
+                except Exception:
+                    last_error = f"HTTP {exc.code}: {exc.reason}"
+                # 503 can occur briefly while ASGI startup is still wiring
+                # services. Other HTTP errors are actionable and not retried.
+                if exc.code != 503:
+                    break
+            except (URLError, TimeoutError, OSError, json.JSONDecodeError, ValueError) as exc:
+                last_error = f"{type(exc).__name__}: {exc}"
+            time.sleep(0.5)
+
+        self._download_events.put(("models_initialize_error", None, last_error))
+
+    def _update_open_chat_button_state(self) -> None:
+        """Prevent opening a new chat while downloaded defaults are initializing."""
+        if self._tk_closing:
+            return
+        can_open = (
+            self.server.started
+            and not self._download_active
+            and not self._post_download_model_restore_active
+            and not self.exit_requested
+        )
+        try:
+            self.open_chat_button.state(["!disabled"] if can_open else ["disabled"])
+        except self.tk.TclError:
+            self._tk_closing = True
+
     def cancel_downloads(self) -> None:
-        """Cancel the current model downloads without stopping ModelChat."""
+        """Cancel the current model downloads without stopping DocuNest."""
         if not self._download_active:
             return
         self._cancel_model_downloads()
@@ -981,6 +1181,18 @@ class ModelChatDesktopApp:
         try:
             self.root.mainloop()
         finally:
+            # An unload-all request needs the local API to remain alive until
+            # its sequential native cleanup has completed.
+            if self._unload_models_thread is not None and self._unload_models_thread.is_alive():
+                self._unload_models_thread.join()
+            # A post-download restore may be loading native models through
+            # the local API. Keep Uvicorn alive until that request completes.
+            if (
+                self._post_download_model_restore_thread is not None
+                and self._post_download_model_restore_thread.is_alive()
+            ):
+                self._post_download_model_restore_thread.join()
+
             # Never leave either the downloader or non-daemon web-server thread
             # running if Tk closes unexpectedly.
             self._cancel_model_downloads()
@@ -999,8 +1211,8 @@ class ModelChatDesktopApp:
             self.server.run()
         except BaseException as exc:  # Keep the controller alive to show the failure.
             self.server_error = exc
-            logging.getLogger("modelchat.desktop").exception(
-                "The local ModelChat server stopped with an exception."
+            logging.getLogger("docunest.desktop").exception(
+                "The local DocuNest server stopped with an exception."
             )
         finally:
             self.server_finished.set()
@@ -1016,7 +1228,13 @@ class ModelChatDesktopApp:
         if self._tk_closing:
             return
         if self.exit_requested:
-            if self.server.started and not self.server.should_exit:
+            if self._unload_models_active or self._post_download_model_restore_active:
+                self._set_status(
+                    "Finishing model initialization/cleanup…",
+                    COLORS["warning"],
+                    "The active model operation will finish before the local server shuts down.",
+                )
+            elif self.server.started and not self.server.should_exit:
                 self.server.should_exit = True
             if self.server_finished.is_set():
                 self._maybe_finish_exit()
@@ -1033,18 +1251,20 @@ class ModelChatDesktopApp:
                             "The server is stopped. Waiting for the active download to close safely.",
                         )
         elif self.server.started:
-            self.open_chat_button.state(["!disabled"])
+            self._update_open_chat_button_state()
+            if not self._unload_models_active:
+                self.unload_models_button.state(["!disabled"])
             self._set_status(
                 "Server running",
                 COLORS["success"],
-                "The browser stays closed. Select Open Chat when you want to use ModelChat.",
+                "The browser stays closed. Select Open Chat when you want to use DocuNest.",
             )
         elif self.server_finished.is_set() or not self.server_thread.is_alive():
             self.open_chat_button.state(["disabled"])
             self._set_status(
                 "Server did not start",
                 COLORS["danger"],
-                "Check the runtime log in the ModelChat data folder. The control window will remain open.",
+                "Check the runtime log in the application data folder. The control window will remain open.",
             )
             if not self.startup_error_shown:
                 self.startup_error_shown = True
@@ -1054,15 +1274,15 @@ class ModelChatDesktopApp:
                     else "The server stopped before it reported that it was ready."
                 )
                 self.messagebox.showerror(
-                    "ModelChat startup failed",
-                    f"ModelChat could not start the local server.\n\n{message}\n\nOpen the ModelChat data folder for logs.",
+                    "DocuNest startup failed",
+                    f"DocuNest could not start the local server.\n\n{message}\n\nOpen the application data folder for logs.",
                     parent=self.root,
                 )
         else:
             self._set_status(
                 "Starting local server…",
                 COLORS["warning"],
-                "The browser remains closed while ModelChat initializes.",
+                "The browser remains closed while DocuNest initializes.",
             )
 
         if not self.exit_requested:
@@ -1079,7 +1299,19 @@ class ModelChatDesktopApp:
         downloads_running = any(
             thread.is_alive() for thread in self._download_threads.values()
         )
-        if self.server_finished.is_set() and not downloads_running:
+        unload_running = bool(
+            self._unload_models_thread is not None and self._unload_models_thread.is_alive()
+        )
+        restore_running = bool(
+            self._post_download_model_restore_thread is not None
+            and self._post_download_model_restore_thread.is_alive()
+        )
+        if (
+            self.server_finished.is_set()
+            and not downloads_running
+            and not unload_running
+            and not restore_running
+        ):
             self._destroy_control_window()
 
     def _copy_to_clipboard(self, value: str, item_description: str) -> None:
@@ -1091,7 +1323,7 @@ class ModelChatDesktopApp:
             self.root.clipboard_append(value)
             self.copy_feedback_var.set(f"Copied {item_description} to clipboard.")
         except self.tk.TclError as exc:
-            logging.getLogger("modelchat.desktop").warning(
+            logging.getLogger("docunest.desktop").warning(
                 "Could not copy %s to the clipboard: %s", item_description, exc
             )
             self.copy_feedback_var.set(f"Could not copy {item_description}.")
@@ -1115,7 +1347,12 @@ class ModelChatDesktopApp:
 
     def open_chat(self) -> None:
         """Open the browser only after the user explicitly clicks Open Chat."""
-        if not self.server.started or self.exit_requested:
+        if (
+            not self.server.started
+            or self._download_active
+            or self._post_download_model_restore_active
+            or self.exit_requested
+        ):
             return
         try:
             opened = webbrowser.open(self.url, new=2)
@@ -1132,8 +1369,85 @@ class ModelChatDesktopApp:
                 parent=self.root,
             )
 
+    def unload_all_models(self) -> None:
+        """Unload chat, reranker and embedder without asking for confirmation."""
+        if self._unload_models_active or self.exit_requested or not self.server.started:
+            return
+        self._unload_models_active = True
+        self.unload_models_button.configure(text="Unloading…")
+        self.unload_models_button.state(["disabled"])
+        self.unload_models_status_var.set(
+            "Unloading chat model, reranker and embedder sequentially. Existing work will finish first…"
+        )
+        self.unload_models_status_label.configure(foreground=COLORS["warning"])
+        self._unload_models_thread = threading.Thread(
+            target=self._unload_all_models_worker,
+            name="docunest-unload-all",
+            daemon=True,
+        )
+        try:
+            self._unload_models_thread.start()
+        except Exception as exc:
+            self._unload_models_active = False
+            self.unload_models_button.configure(text="Unload models")
+            self.unload_models_button.state(["!disabled"] if self.server.started else ["disabled"])
+            self.unload_models_status_var.set(
+                f"Could not start model cleanup: {type(exc).__name__}: {exc}"
+            )
+            self.unload_models_status_label.configure(foreground=COLORS["danger"])
+            logging.getLogger("docunest.desktop").exception(
+                "Could not start the Unload models worker."
+            )
+
+    def _unload_all_models_worker(self) -> None:
+        """Call the local unload-all endpoint away from Tk's UI thread."""
+        endpoint = f"http://127.0.0.1:{self.port}/api/models/unload-all"
+        request = Request(
+            endpoint,
+            data=b"{}",
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urlopen(request, timeout=3600) as response:
+                payload = json.loads(response.read().decode("utf-8"))
+            if not isinstance(payload, dict) or not payload.get("success"):
+                errors = payload.get("errors", []) if isinstance(payload, dict) else []
+                detail = "; ".join(str(item) for item in errors) or (
+                    str(payload.get("message")) if isinstance(payload, dict) else "Invalid server response."
+                )
+                self._download_events.put((
+                    "models_unload_error", None,
+                    detail or "DocuNest could not unload all models.",
+                ))
+                return
+            message = str(payload.get("message") or (
+                "All models unloaded. They will load automatically when needed."
+            ))
+            self._download_events.put(("models_unload_complete", None, message))
+        except HTTPError as exc:
+            try:
+                detail_payload = json.loads(exc.read().decode("utf-8"))
+                detail = str(detail_payload.get("detail") or detail_payload)
+            except Exception:
+                detail = f"HTTP {exc.code}: {exc.reason}"
+            self._download_events.put(("models_unload_error", None, detail))
+        except (URLError, TimeoutError, OSError, json.JSONDecodeError) as exc:
+            self._download_events.put((
+                "models_unload_error", None,
+                f"Could not contact the local DocuNest server: {type(exc).__name__}: {exc}",
+            ))
+        except Exception as exc:
+            logging.getLogger("docunest.desktop").exception(
+                "Unexpected failure in the Unload models action."
+            )
+            self._download_events.put((
+                "models_unload_error", None,
+                f"{type(exc).__name__}: {exc}",
+            ))
+
     def open_data_folder(self) -> None:
-        """Open the persistent %LOCALAPPDATA%\\ModelChat folder in Explorer."""
+        """Open the persistent %LOCALAPPDATA%\\DocuNest folder in Explorer."""
         try:
             self.data_directory.mkdir(parents=True, exist_ok=True)
             if os.name == "nt":
@@ -1142,7 +1456,7 @@ class ModelChatDesktopApp:
                 webbrowser.open(self.data_directory.as_uri())
         except OSError as exc:
             self.messagebox.showerror(
-                "Could not open ModelChat folder",
+                "Could not open application data folder",
                 f"{type(exc).__name__}: {exc}\n\n{self.data_directory}",
                 parent=self.root,
             )
@@ -1156,10 +1470,10 @@ class ModelChatDesktopApp:
             if self._download_active else ""
         )
         confirmed = self.messagebox.askyesno(
-            "Exit ModelChat?",
+            "Exit DocuNest?",
             (
-                "Exit ModelChat and stop the local server?\n\n"
-                "Active work will be asked to stop. ModelChat will then unload "
+                "Exit DocuNest and stop the local server?\n\n"
+                "Active work will be asked to stop. DocuNest will then unload "
                 "the chat model, embedding model and reranker before closing."
                 f"{download_note}\n\n"
                 "This can take a little while if a model is currently loading "
@@ -1185,14 +1499,14 @@ class ModelChatDesktopApp:
         )
         # Uvicorn must finish ASGI lifespan startup before should_exit is set;
         # otherwise some versions can return before FastAPI's model cleanup.
-        if self.server.started:
+        if self.server.started and not self._unload_models_active:
             self.server.should_exit = True
         self._schedule_tk_callback("_poll_server_after_id", 100, self._poll_server)
 
 
 def main() -> None:
     """Initialize persistent paths and run the desktop controller."""
-    parser = argparse.ArgumentParser(description="Run the local ModelChat application.")
+    parser = argparse.ArgumentParser(description="Run the local DocuNest application.")
     parser.add_argument("--host", default=HOST, help=f"Bind address (default: {HOST})")
     parser.add_argument("--port", type=int, default=PORT, help=f"Port (default: {PORT})")
     args = parser.parse_args()
@@ -1204,17 +1518,17 @@ def main() -> None:
     url = f"http://{args.host}:{args.port}"
     helper_url = f"http://127.0.0.1:{args.port}"
     write_import_helper_base_url(helper_state_root(), helper_url)
-    print(f"Starting local ModelChat at {url}")
+    print(f"Starting local DocuNest at {url}")
     print(f"Runtime logs: {APP_DATA_DIR / 'logs'}")
     print(f"Runtime temporary files: {runtime_temp_dir}")
     print("The browser will open only after Open Chat is clicked in the control window.")
 
     try:
-        desktop_app = ModelChatDesktopApp(host=args.host, port=args.port)
+        desktop_app = DocuNestDesktopApp(host=args.host, port=args.port)
         desktop_app.start()
     except Exception:
-        logging.getLogger("modelchat.desktop").exception(
-            "ModelChat desktop controller failed to start."
+        logging.getLogger("docunest.desktop").exception(
+            "DocuNest desktop controller failed to start."
         )
         raise
     finally:

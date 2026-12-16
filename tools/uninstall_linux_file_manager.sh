@@ -1,5 +1,5 @@
 #!/bin/sh
 set -eu
-rm -f "$HOME/.local/share/nautilus/scripts/Send to ModelChat"
-rm -f "$HOME/.local/share/kio/servicemenus/modelchat-import.desktop"
-printf '%s\n' "Removed ModelChat Nautilus and Dolphin integrations."
+rm -f "$HOME/.local/share/nautilus/scripts/Send to DocuNest"
+rm -f "$HOME/.local/share/kio/servicemenus/docunest-import.desktop"
+printf '%s\n' "Removed DocuNest Nautilus and Dolphin integrations."

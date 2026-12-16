@@ -104,7 +104,7 @@ To use one:
 
 The reranker does not replace the embedding model. It improves the ordering of candidate passages after the initial search.
 
-## 6. Choose a library and topic
+## 6. Choose a library and topic (optional)
 
 In **Library Management**:
 
@@ -114,12 +114,12 @@ In **Library Management**:
 
 A library belongs to an embedding-model registration. When you use a different embedding model, select the library associated with that model rather than mixing embeddings from different models in one library.
 
-## 7. Add PDF or TXT documents
+## 7. Add PDF or TXT documents (simple open pdf and press "PARSE AND EMBED")
 
 In the **Selected files** section:
 
-1. Set **Target library** to the library you want to use.
-2. Set **Target topic** to the topic you selected or created. The library root is also available.
+1. Set **Target library** to the library you want to use. (you can do later)
+2. Set **Target topic** to the topic you selected or created. The library root is also available. (you can do later)
 3. Click **Add PDF/TXT files** to select individual files, or **Add folder** to add files from a folder. You can also drag PDF or TXT files into the table.
 4. Check the file list and make sure the intended files are present.
 

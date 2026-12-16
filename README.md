@@ -86,7 +86,7 @@ Open **Knowledge** in the left sidebar. The Knowledge window contains the embedd
 In the **Embedding model** section:
 
 1. Click **Browse** and select your embedding GGUF file.
-2. Click **Register GGUF** to register the embedding model. ModelChat uses this registration for its embedding database/library. Select the registered entry in the **Registered embedder** dropdown when needed.
+2. Click **Register GGUF** to register the embedding model. Docunest uses this registration for its embedding database/library. Select the registered entry in the **Registered embedder** dropdown when needed.
 3. Load the embedding model with **Load-GPU** or **Load-CPU**. Use **Load-GPU** when you want embedding work on the GPU and sufficient GPU memory is available. Use **Load-CPU** when you prefer or need CPU processing.
 4. Check the status text below the controls. It should indicate that the embedding model is loaded.
 
@@ -145,7 +145,7 @@ Return to the Chat screen using the close button in the Knowledge window.
 
 1. In the Knowledge area at the bottom of the left sidebar, turn **Knowledge** **On**.
 2. Select the same library you used when importing the documents.
-3. Expand the topic/file tree and select the topics or documents you want ModelChat to search. This lets you limit retrieval to relevant material.
+3. Expand the topic/file tree and select the topics or documents you want Docunest to search. This lets you limit retrieval to relevant material.
 4. Start a **New chat** for your first test, or use an existing conversation.
 5. Ask a question that can be answered from the imported documents.
 

@@ -1,4 +1,10 @@
 
+<b>Do you have countless PDF and text files but can’t find what you need?
+Let ModelChat do the reading and find the answers for you!
+Chat with your own AI, search through your documents and get answers in a matter of seconds.
+Your AI. Your documents. Your computer. Your knowledge!</b><br><br>
+
+
 **EXE install ONLY FOR WINDOWS 10+ and NVIDIA RTX GPU ...** <br>
 -> download (~500MB) + ~3GB Models<br>
 https://github.com/kalle07/DocuNest/releases/download/alpha-1/DocuNest-Setup-alpha-1.0.0.exe

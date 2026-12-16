@@ -8,7 +8,7 @@ If you need to search for a specific word or phrase, have a look at my repositor
 
 **EXE install ONLY FOR WINDOWS 10+ and NVIDIA RTX GPU ...** <br>
 -> download (~500MB) + ~3GB Models<br>
-https://github.com/kalle07/DocuNest/releases/download/alpha-1/DocuNest-Setup-alpha-1.0.0.exe
+https://github.com/kalle07/DocuNest/releases/download/alpha-1/DocuNest-Setup-1.0.0.exe
 
 The ‘Code’ also focuses on Windows – sorry, those days of it being exclusively for Linux are over ^^ Just joking, but if I don’t have it, I’m not going to promote it either.<br>
 This project is linked to SimpleRAG (private for now) – which, whilst being more compatible with other platforms and is based on a different GUI concept.<br><br>

@@ -20,7 +20,7 @@ This guide takes you from the first launch to your first question using your doc
 
 
 ## 0. semi automatic model download - simple start the APP
-download the 3 Models, after finished "open chat"
+download the 3 Models, after finished "open chat"<br>
 <img width="512" height="821" alt="grafik" src="https://github.com/user-attachments/assets/3bd91d15-abe5-4340-9f6c-1fe40050d6d6" />
 <br>
 <br>

@@ -27,6 +27,7 @@ from .config import (
 )
 from .model_runtime import (
     generation_lock, _current_context_size, _ensure_generation_runtime,
+    acquire_chat_generation,
 )
 from .chat.tool_calls import parse_qwen_tool_calls
 from .settings_routes import _apply_system_prompt
@@ -187,8 +188,17 @@ def _normalize_openai_messages(messages: list[dict[str, Any]]) -> list[dict[str,
 def _acquire_openai_generation(
     application: FastAPI,
 ) -> tuple[Any | None, threading.Event | None, JSONResponse | None]:
-    """Reserve the same model-operation lock used by the browser and GUI."""
-    if not generation_lock.acquire(blocking=False):
+    """Reload the remembered chat model if needed, then reserve generation."""
+    try:
+        generation_acquired = acquire_chat_generation(application)
+    except Exception as exc:
+        return None, None, _openai_error(
+            f"Could not reload the last selected chat model: {type(exc).__name__}: {exc}",
+            status_code=503,
+            error_type="server_error",
+            code="model_not_ready",
+        )
+    if not generation_acquired:
         return None, None, _openai_error(
             "Another generation or model operation is already running.",
             status_code=409,

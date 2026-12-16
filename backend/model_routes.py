@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gc
 import logging
 import os
 import threading
@@ -329,7 +330,7 @@ def analyze_model_endpoint(
 
                 remember_model_location("chat", model_path)
             except (OSError, RuntimeError, ValueError):
-                logging.getLogger("modelchat.models").exception(
+                logging.getLogger("docunest.models").exception(
                     "Could not remember the selected chat-model location: %s", model_path
                 )
 
@@ -758,3 +759,306 @@ def unload_model_endpoint(request: Request) -> dict[str, Any]:
                 message=str(detail)[:500],
             )
         raise
+
+@router.post("/api/models/unload-all")
+def unload_all_models_endpoint(request: Request) -> dict[str, Any]:
+    """Unload chat, reranker and embedder sequentially without forgetting selections.
+
+    The endpoint waits for current generation and ingestion work to finish,
+    blocks new ingestion submissions during the handoff, and holds the shared
+    lifecycle locks across the complete sequence so no model can be reloaded
+    between individual unload steps.
+    """
+    application = request.app
+    bulk_lock = getattr(application.state, "bulk_model_unload_lock", None)
+    if bulk_lock is None:
+        bulk_lock = threading.Lock()
+        application.state.bulk_model_unload_lock = bulk_lock
+    if not bulk_lock.acquire(blocking=False):
+        raise HTTPException(status_code=409, detail="A model unload operation is already running.")
+
+    service = getattr(application.state, "knowledge", None)
+    lifecycle_lock = getattr(application.state, "lifecycle_lock", None)
+    chat_reload_lock = getattr(application.state, "chat_model_reload_lock", None)
+    if chat_reload_lock is None:
+        chat_reload_lock = threading.RLock()
+        application.state.chat_model_reload_lock = chat_reload_lock
+    chat_reload_acquired = False
+    lifecycle_acquired = False
+    generation_acquired = False
+    ingestion_flag_set = False
+    steps: list[dict[str, Any]] = []
+    errors: list[str] = []
+
+    try:
+        # Startup restoration may be loading any of the three native models.
+        # Let that one-time process finish before taking the lifecycle locks.
+        startup_thread = getattr(application.state, "knowledge_model_startup_thread", None)
+        if startup_thread is not None and startup_thread is not threading.current_thread():
+            startup_thread.join()
+
+        # Serialize the complete readiness-to-generation handoff with chat
+        # requests. Requests arriving during this operation wait here and then
+        # lazily reload the remembered chat model after all native unloads.
+        chat_reload_lock.acquire()
+        chat_reload_acquired = True
+
+        if lifecycle_lock is not None:
+            lifecycle_lock.acquire()
+            lifecycle_acquired = True
+
+        load_finished = getattr(application.state, "load_finished", None)
+        if load_finished is not None:
+            load_finished.wait()
+
+        # Serialize against browser chat, OpenAI-compatible generation and the
+        # background chat-model load/unload workers. This may wait for a live
+        # response to finish; it never interrupts native generation.
+        model_runtime.generation_lock.acquire()
+        generation_acquired = True
+
+        if service is not None:
+            jobs_lock = getattr(service, "_jobs_lock", None)
+            if jobs_lock is not None:
+                with jobs_lock:
+                    if getattr(service, "_bulk_unload_in_progress", False):
+                        raise HTTPException(status_code=409, detail="Model unloading is already active.")
+                    service._bulk_unload_in_progress = True
+                    ingestion_flag_set = True
+            ingestion_queue = getattr(service, "_ingestion_queue", None)
+            if ingestion_queue is not None:
+                # Already accepted work is allowed to finish using the current
+                # models. The submission guard prevents new jobs joining the queue.
+                ingestion_queue.join()
+
+        def unload_chat_resources() -> None:
+            """Close active and unpublished chat contexts without double-closing."""
+            chat_close_errors: list[str] = []
+            active_model = getattr(application.state, "model", None)
+            if active_model is not None:
+                if not getattr(application.state, "last_loaded_model_path", None):
+                    application.state.last_loaded_model_path = getattr(
+                        application.state, "model_path", None
+                    )
+                if not getattr(application.state, "last_loaded_runtime_settings", None):
+                    runtime_values = getattr(application.state, "runtime_settings", None)
+                    application.state.last_loaded_runtime_settings = (
+                        dict(runtime_values) if isinstance(runtime_values, dict) else None
+                    )
+                if not getattr(application.state, "last_loaded_model_info", None):
+                    model_values = getattr(application.state, "model_metadata", None)
+                    application.state.last_loaded_model_info = (
+                        dict(model_values) if isinstance(model_values, dict) else None
+                    )
+                try:
+                    active_model.close()
+                except Exception as exc:
+                    chat_close_errors.append(
+                        f"active chat model: {type(exc).__name__}: {exc}"
+                    )
+                else:
+                    application.state.model = None
+                    application.state.model_path = None
+                    application.state.model_metadata = None
+                    application.state.runtime_settings = None
+                    application.state.model_load_report = None
+                    application.state.chat_template_parameters = set()
+                    application.state.abort_callback = None
+                    application.state.abort_callback_status = "not installed"
+                    if getattr(application.state, "unpublished_model", None) is active_model:
+                        application.state.unpublished_model = None
+                    active_model = None
+                    gc.collect()
+
+            unpublished_model = getattr(application.state, "unpublished_model", None)
+            if unpublished_model is not None and unpublished_model is not active_model:
+                try:
+                    unpublished_model.close()
+                except Exception as exc:
+                    chat_close_errors.append(
+                        f"unpublished chat model: {type(exc).__name__}: {exc}"
+                    )
+                else:
+                    application.state.unpublished_model = None
+                    unpublished_model = None
+                    gc.collect()
+
+            if chat_close_errors:
+                application.state.load_status = "error"
+                application.state.load_phase = "unload_failed"
+                application.state.load_error = "; ".join(chat_close_errors)
+                finished = getattr(application.state, "load_finished", None)
+                if finished is not None:
+                    finished.set()
+                steps.append({
+                    "model": "chat", "unloaded": False,
+                    "error": application.state.load_error,
+                })
+                raise RuntimeError(application.state.load_error)
+
+            application.state.requested_model_path = None
+            application.state.requested_runtime_settings = None
+            application.state.requested_model_info = None
+            application.state.load_error = None
+            application.state.load_operation_id = None
+            application.state.load_started_at = time.perf_counter()
+            application.state.load_elapsed_seconds = 0.0
+            application.state.load_phase = "unloaded"
+            application.state.load_status = "unloaded"
+            finished = getattr(application.state, "load_finished", None)
+            if finished is not None:
+                finished.set()
+            steps.append({"model": "chat", "unloaded": True})
+
+        if service is None:
+            with model_runtime.GPU_LIFECYCLE_LOCK:
+                try:
+                    unload_chat_resources()
+                except Exception as exc:
+                    errors.append(f"chat model: {type(exc).__name__}: {exc}")
+        else:
+            # Match the service's established lock order: library switch, GPU,
+            # then index. RLocks allow the existing unload methods to re-enter.
+            with (
+                service.library_switch_lock,
+                model_runtime.GPU_LIFECYCLE_LOCK,
+                service.index_lock,
+            ):
+                try:
+                    unload_chat_resources()
+                except Exception as exc:
+                    application.state.load_status = "error"
+                    application.state.load_phase = "unload_failed"
+                    application.state.load_error = f"{type(exc).__name__}: {exc}"
+                    errors.append(f"chat model: {type(exc).__name__}: {exc}")
+
+                for label, unload_method in (
+                    ("reranker", getattr(service, "unload_reranker", None)),
+                    ("embedder", getattr(service, "unload_embedder", None)),
+                ):
+                    if not callable(unload_method):
+                        steps.append({"model": label, "unloaded": False, "skipped": True})
+                        continue
+                    try:
+                        unload_method()
+                        steps.append({"model": label, "unloaded": True})
+                    except Exception as exc:
+                        message = f"{label}: {type(exc).__name__}: {exc}"
+                        errors.append(message)
+                        steps.append({"model": label, "unloaded": False, "error": message})
+
+        # A model-close failure is reported without erasing its live reference.
+        chat_still_present = bool(
+            getattr(application.state, "model", None) is not None
+            or getattr(application.state, "unpublished_model", None) is not None
+        )
+        if chat_still_present:
+            application.state.load_status = "error"
+            if not getattr(application.state, "load_error", None):
+                application.state.load_error = "The chat model could not be fully unloaded."
+        else:
+            application.state.load_status = "unloaded"
+            application.state.load_phase = "unloaded"
+            application.state.load_error = None
+            finished = getattr(application.state, "load_finished", None)
+            if finished is not None:
+                finished.set()
+
+        success = not errors
+        message = (
+            "All models unloaded. The last selected chat model, embedder, reranker and library settings were retained; models will load again automatically when needed."
+            if success else
+            "Model unload finished with errors. See the error list; failed models may still hold native resources."
+        )
+        return {"success": success, "steps": steps, "errors": errors, "message": message}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger = logging.getLogger("docunest.models")
+        logger.exception("Unload-all operation failed.")
+        raise HTTPException(
+            status_code=500,
+            detail=f"Could not unload all models: {type(exc).__name__}: {exc}",
+        ) from exc
+    finally:
+        if ingestion_flag_set and service is not None:
+            jobs_lock = getattr(service, "_jobs_lock", None)
+            if jobs_lock is not None:
+                with jobs_lock:
+                    service._bulk_unload_in_progress = False
+        if generation_acquired:
+            model_runtime.generation_lock.release()
+        if lifecycle_acquired and lifecycle_lock is not None:
+            lifecycle_lock.release()
+        if chat_reload_acquired:
+            chat_reload_lock.release()
+        bulk_lock.release()
+
+
+@router.post("/api/models/initialize-defaults")
+def initialize_downloaded_default_models_endpoint(request: Request) -> dict[str, Any]:
+    """Initialize default models after the desktop downloader publishes files.
+
+    The server's initial restore can run before a first-run download has
+    completed. The desktop controller calls this endpoint once all selected
+    downloads have finished, allowing the same startup discovery, SHA checks,
+    chat auto-load, embedder registration/library creation and reranker load
+    to run again without restarting the application.
+    """
+    application = request.app
+    knowledge_service = getattr(application.state, "knowledge", None)
+    if knowledge_service is None:
+        raise HTTPException(status_code=503, detail="Knowledge service is not ready.")
+
+    # Do not race the original startup pass. It may have observed missing
+    # files; wait for it to finish, then perform a fresh pass against disk.
+    startup_thread = getattr(application.state, "knowledge_model_startup_thread", None)
+    if startup_thread is not None and startup_thread is not threading.current_thread():
+        startup_thread.join()
+
+    restore_lock = getattr(application.state, "default_model_restore_lock", None)
+    if restore_lock is None:
+        restore_lock = threading.Lock()
+        application.state.default_model_restore_lock = restore_lock
+
+    # Share the unload-all exclusion lock: a desktop unload action and a
+    # post-download load/registration pass must never run native cleanup and
+    # native constructors at the same time.
+    bulk_lock = getattr(application.state, "bulk_model_unload_lock", None)
+    if bulk_lock is None:
+        bulk_lock = threading.Lock()
+        application.state.bulk_model_unload_lock = bulk_lock
+
+    with bulk_lock, restore_lock:
+        try:
+            knowledge_status = model_runtime._restore_knowledge_models_on_startup(
+                application, knowledge_service
+            )
+        except Exception as exc:
+            logging.getLogger(__name__).exception(
+                "Could not initialize default models after download."
+            )
+            raise HTTPException(
+                status_code=500,
+                detail=f"Default model initialization failed: {type(exc).__name__}: {exc}",
+            ) from exc
+
+        chat_status = dict(
+            getattr(application.state, "default_chat_model_restore_status", {})
+        )
+        failed = chat_status.get("status") == "failed" or any(
+            entry.get("status") == "failed"
+            for entry in knowledge_status.values()
+            if isinstance(entry, dict)
+        )
+        return {
+            "success": not failed,
+            "chat": chat_status,
+            "knowledge": knowledge_status,
+            "message": (
+                "Default model initialization completed with errors."
+                if failed else
+                "Default model initialization completed. Available models are ready."
+            ),
+        }
+

@@ -154,6 +154,17 @@ async def lifespan(application: FastAPI):
     application.state.runtime_settings = None
     application.state.requested_runtime_settings = None
     application.state.requested_model_info = None
+    application.state.last_loaded_model_path = None
+    application.state.last_loaded_runtime_settings = None
+    application.state.last_loaded_model_info = None
+    application.state.chat_model_reload_lock = threading.RLock()
+    application.state.bulk_model_unload_lock = threading.Lock()
+    # Serializes the one-time startup restore with a later restore requested
+    # after Tkinter finishes downloading first-run models.
+    application.state.default_model_restore_lock = threading.Lock()
+    application.state.default_chat_model_restore_status = {
+        "status": "pending", "message": "Default chat model initialization has not run yet."
+    }
     application.state.gguf_analysis_cache = {}
     application.state.chat_template_parameters = set()
     application.state.system_prompt = ""
@@ -195,7 +206,7 @@ async def lifespan(application: FastAPI):
     application.state.knowledge_model_startup_thread.start()
 
     print(
-        "Browser server is available. ModelChat automatically loads the built-in "
+        "Browser server is available. DocuNest automatically loads the built-in "
         "LFM3, BGE-M3 and BGE reranker GGUF files when their expected filenames "
         "are present in the per-user model folders."
     )
@@ -286,11 +297,11 @@ async def lifespan(application: FastAPI):
 
         if cleanup_errors:
             print(
-                "\nModelChat shutdown finished with cleanup warning(s). "
+                "\nDocuNest shutdown finished with cleanup warning(s). "
                 "See the runtime log for details."
             )
         else:
-            print("\nModelChat shutdown complete. All loaded models were unloaded.")
+            print("\nDocuNest shutdown complete. All loaded models were unloaded.")
 
 app = FastAPI(
     title="Local GGUF Chat",

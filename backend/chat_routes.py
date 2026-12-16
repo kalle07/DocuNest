@@ -22,7 +22,7 @@ from .config import (
 from .knowledge import KnowledgeRetrievalCancelled
 from .model_runtime import (
     generation_lock, _ensure_generation_runtime, _current_context_size,
-    _clear_active_generation,
+    _clear_active_generation, acquire_chat_generation,
 )
 from .operations import (
     OperationNotActiveError, OperationNotFoundError, OperationRegistry,
@@ -241,7 +241,17 @@ def _create_generation_response(
     """Create a serialized streamed response, optionally from an edited branch."""
     application = request.app
     operation_context = _chat_operation_context(request, "chat.generate")
-    if not generation_lock.acquire(blocking=False):
+    try:
+        generation_acquired = acquire_chat_generation(application)
+    except Exception as exc:
+        _finish_chat_operation(
+            operation_context, outcome="failed", message=f"Chat model reload failed: {exc}"
+        )
+        raise HTTPException(
+            status_code=503,
+            detail=f"Could not reload the last selected chat model: {type(exc).__name__}: {exc}",
+        ) from exc
+    if not generation_acquired:
         _finish_chat_operation(
             operation_context,
             outcome="failed",
@@ -756,7 +766,17 @@ def generate_chat_query_suggestions(
     """
     application = request.app
     operation_context = _chat_operation_context(request, "chat.query_suggestions")
-    if not generation_lock.acquire(blocking=False):
+    try:
+        generation_acquired = acquire_chat_generation(application)
+    except Exception as exc:
+        _finish_chat_operation(
+            operation_context, outcome="failed", message=f"Chat model reload failed: {exc}"
+        )
+        raise HTTPException(
+            status_code=503,
+            detail=f"Could not reload the last selected chat model: {type(exc).__name__}: {exc}",
+        ) from exc
+    if not generation_acquired:
         _finish_chat_operation(
             operation_context,
             outcome="failed",

@@ -1,6 +1,6 @@
 """Persistent SHA-256 verification and caching for loaded GGUF model files.
 
-The three built-in ModelChat models have trusted SHA-256 values. Other GGUFs
+The three built-in DocuNest models have trusted SHA-256 values. Other GGUFs
 are accepted on first load and their content hashes are cached for later
 metadata-based cache validation.
 """
@@ -19,7 +19,7 @@ from typing import Any, Callable, Iterator
 
 from .storage.paths import APP_DATA_DIR
 
-LOGGER = logging.getLogger("modelchat.model_hashes")
+LOGGER = logging.getLogger("docunest.model_hashes")
 
 # Trusted checksums supplied for the three recommended built-in models.
 # Matching is by exact filename (case-insensitive), not by parent directory.

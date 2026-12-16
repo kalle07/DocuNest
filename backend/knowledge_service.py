@@ -73,6 +73,9 @@ class KnowledgeService(
         self._job_operation_contexts: dict[str, tuple[Any, str]] = {}
         self._operation_job_ids: dict[str, str] = {}
         self._active_ingestion_job_id: str | None = None
+        # Set by the desktop Unload Models operation. New ingestion jobs are
+        # rejected while already queued work drains and native models unload.
+        self._bulk_unload_in_progress = False
         self._ingestion_shutdown = False
         self._ingestion_sentinel_enqueued = False
         self.recovered_ingestion_jobs = self.store.recover_interrupted_jobs()
@@ -148,7 +151,7 @@ class KnowledgeService(
         except (OSError, RuntimeError, ValueError, KeyError):
             import logging
 
-            logging.getLogger("modelchat.models").exception(
+            logging.getLogger("docunest.models").exception(
                 "Could not remember the selected embedding-model location."
             )
         return {key: value for key, value in result.items() if key != "metadata"}

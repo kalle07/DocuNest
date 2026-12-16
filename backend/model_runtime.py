@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import threading
 import time
+from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, HTTPException
@@ -312,6 +313,13 @@ def _load_model_in_background(
             application.state.model_path = model_path
             application.state.model_metadata = model_info
             application.state.runtime_settings = runtime_settings
+            # Keep the last successfully loaded selection separate from live
+            # fields, which are cleared when the model is unloaded. This lets
+            # the next browser/OpenAI chat request reload the same model with
+            # the same effective runtime settings without asking the user.
+            application.state.last_loaded_model_path = str(model_path)
+            application.state.last_loaded_runtime_settings = dict(runtime_settings)
+            application.state.last_loaded_model_info = dict(model_info)
             application.state.requested_runtime_settings = None
             application.state.requested_model_info = None
             application.state.requested_model_path = None
@@ -560,6 +568,166 @@ def _unload_model_in_background(
                 print(f"WARNING: Could not finalize unload operation: {finish_error}")
 
 
+def acquire_chat_generation(application: FastAPI) -> bool:
+    """Reserve generation atomically with chat-model readiness.
+
+    Holding the reload lock across both readiness and generation-lock
+    acquisition prevents Unload Models from slipping between the readiness
+    check and the start of a request. Bulk unload takes this same lock before
+    it waits for the generation lock; requests arriving during unload resume
+    afterwards and lazily reload the remembered model.
+    """
+    reload_lock = getattr(application.state, "chat_model_reload_lock", None)
+    if reload_lock is None:
+        reload_lock = threading.RLock()
+        application.state.chat_model_reload_lock = reload_lock
+
+    with reload_lock:
+        ensure_chat_model_loaded(application)
+        return generation_lock.acquire(blocking=False)
+
+
+
+def ensure_chat_model_loaded(application: FastAPI) -> dict[str, Any]:
+    """Reload the last successfully selected chat GGUF when a request needs it.
+
+    The remembered path/settings are deliberately separate from live model
+    state. Unloading releases native resources but does not forget the user's
+    last working selection. Concurrent first requests share one reload.
+    """
+    reload_lock = getattr(application.state, "chat_model_reload_lock", None)
+    if reload_lock is None:
+        reload_lock = threading.RLock()
+        application.state.chat_model_reload_lock = reload_lock
+
+    def ready_result() -> dict[str, Any] | None:
+        model = getattr(application.state, "model", None)
+        status = getattr(application.state, "load_status", "unloaded")
+        if model is not None and status == "ready":
+            return {
+                "loaded": True,
+                "already_loaded": True,
+                "model_path": getattr(application.state, "model_path", None),
+            }
+        return None
+
+    current = ready_result()
+    if current is not None:
+        return current
+
+    with reload_lock:
+        current = ready_result()
+        if current is not None:
+            return current
+
+        status = getattr(application.state, "load_status", "unloaded")
+        if status in {"loading", "unloading"}:
+            finished = getattr(application.state, "load_finished", None)
+            if finished is not None:
+                finished.wait()
+            current = ready_result()
+            if current is not None:
+                current["already_loaded"] = False
+                return current
+            status = getattr(application.state, "load_status", "unloaded")
+            if status in {"loading", "unloading"}:
+                raise RuntimeError(f"Chat model lifecycle did not finish (status: {status}).")
+
+        unpublished_model = getattr(application.state, "unpublished_model", None)
+        if unpublished_model is not None:
+            raise RuntimeError(
+                "A previous chat model could not be safely released. Restart DocuNest "
+                "before loading another chat model."
+            )
+
+        remembered_path = (
+            getattr(application.state, "last_loaded_model_path", None)
+            or getattr(application.state, "model_path", None)
+        )
+        if not remembered_path:
+            try:
+                from .model_locations import known_model_locations
+                remembered_path = known_model_locations().get("chat")
+            except Exception:
+                remembered_path = None
+        if not remembered_path:
+            try:
+                from .model_downloads import suggested_model
+                suggested_path = suggested_model("chat").destination
+                if suggested_path.is_file():
+                    remembered_path = suggested_path
+            except Exception:
+                remembered_path = None
+        if not remembered_path:
+            raise RuntimeError(
+                "No previously loaded chat model is available. Load a GGUF model before sending a message."
+            )
+
+        model_path = Path(remembered_path).expanduser().resolve(strict=True)
+        if not model_path.is_file() or model_path.suffix.casefold() != ".gguf":
+            raise RuntimeError(f"The last chat model is no longer available: {model_path}")
+
+        model_info = getattr(application.state, "last_loaded_model_info", None)
+        if not isinstance(model_info, dict) or not model_info:
+            from .model.gguf_inspector import inspect_gguf_model
+            model_info = inspect_gguf_model(str(model_path))
+
+        runtime_settings = getattr(application.state, "last_loaded_runtime_settings", None)
+        if not isinstance(runtime_settings, dict) or not runtime_settings:
+            defaults = model_info.get("defaults")
+            if not isinstance(defaults, dict):
+                raise RuntimeError("The selected chat GGUF has no valid default runtime settings.")
+            runtime_settings = dict(defaults)
+            training_context = model_info.get("training_context_length")
+            if not isinstance(training_context, int) or training_context < 256:
+                raise RuntimeError(
+                    "The selected chat GGUF has no valid n_ctx_train metadata; automatic reload was refused."
+                )
+            runtime_settings["training_context_length"] = training_context
+            runtime_settings["n_ctx"] = min(
+                int(runtime_settings.get("n_ctx") or 16_384), training_context
+            )
+        else:
+            runtime_settings = dict(runtime_settings)
+            training_context = model_info.get("training_context_length")
+            if not isinstance(training_context, int) or training_context < 256:
+                raise RuntimeError(
+                    "The selected chat GGUF has no valid n_ctx_train metadata; automatic reload was refused."
+                )
+            selected_context = int(runtime_settings.get("n_ctx") or 0)
+            if selected_context < 256 or selected_context > training_context:
+                raise RuntimeError(
+                    f"The remembered N_CTX ({selected_context:,}) is invalid for this model "
+                    f"(n_ctx_train={training_context:,}). Reopen the model settings and load it again."
+                )
+            runtime_settings["training_context_length"] = training_context
+
+        with application.state.lifecycle_lock:
+            current = ready_result()
+            if current is not None:
+                return current
+            status = getattr(application.state, "load_status", "unloaded")
+            if status in {"loading", "unloading"}:
+                finished = getattr(application.state, "load_finished", None)
+            else:
+                finished = None
+                _start_model_load(
+                    application, str(model_path), runtime_settings, model_info
+                )
+                finished = getattr(application.state, "load_finished", None)
+
+        if finished is not None:
+            finished.wait()
+        current = ready_result()
+        if current is not None:
+            current["already_loaded"] = False
+            return current
+        detail = getattr(application.state, "load_error", None) or (
+            f"Chat model reload ended with status '{getattr(application.state, 'load_status', 'unknown')}'."
+        )
+        raise RuntimeError(f"Could not reload the last chat model: {detail}")
+
+
 def _restore_default_chat_model_on_startup(application: FastAPI) -> dict[str, Any]:
     """Load the suggested LFM chat GGUF when it exists in the default folder."""
     from .model_downloads import suggested_model
@@ -641,13 +809,21 @@ def _restore_knowledge_models_on_startup(
 ) -> dict[str, dict[str, Any]]:
     """Load the default chat model first, then restore Knowledge models serially."""
     try:
-        _restore_default_chat_model_on_startup(application)
+        chat_result = _restore_default_chat_model_on_startup(application)
     except Exception as exc:
         import logging
 
+        chat_result = {
+            "status": "failed",
+            "message": f"{type(exc).__name__}: {exc}",
+        }
         logging.getLogger(__name__).exception(
             "Could not automatically load the default chat model: %s", exc
         )
+    # Keep the chat result alongside Knowledge startup status. This is also
+    # returned by the post-download initialization endpoint so the desktop
+    # launcher can report what became available without requiring a restart.
+    application.state.default_chat_model_restore_status = dict(chat_result)
     while True:
         status = getattr(application.state, "load_status", "unloaded")
         if status in {"loading", "unloading"}:

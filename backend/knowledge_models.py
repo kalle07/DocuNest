@@ -12,13 +12,13 @@ from typing import Any, Callable
 from .gpu_lifecycle import GPU_LIFECYCLE_LOCK
 from .knowledge_common import (
     DEFAULT_CHUNK_SIZE, DEFAULT_EMBEDDER_NAME, DEFAULT_OVERLAP,
-    DEFAULT_RERANKER_NAME, PROJECT_ROOT, _normalise_vector,
+    DEFAULT_RERANKER_NAME, _normalise_vector,
 )
 from .embedder_registry import (
     DEFAULT_EMBEDDING_CONFIG, knowledge_model_display_name, normalize_embedding_config,
 )
 from .operations import OperationCancelledError
-from .model_paths import KNOWLEDGE_MODELS_DIR, LEGACY_MODELS_ROOT, find_model_file
+from .model_paths import KNOWLEDGE_MODELS_DIR, find_model_file
 from .model_file_hashes import get_model_file_sha256
 
 
@@ -394,6 +394,31 @@ class KnowledgeModelMixin:
         raw = self.embedder.embed(f"{prefix}{text}")
         return _normalise_vector(raw, normalize=config.get("normalization", "l2") == "l2")
 
+    def ensure_reranker_loaded(self) -> bool:
+        """Lazily restore the remembered reranker when retrieval needs it.
+
+        Unload Models clears native resources but leaves reranker_path and its
+        placement settings in the Knowledge store. A later retrieval loads the
+        same model without requiring the user to revisit Knowledge settings.
+        """
+        if self.reranker is not None:
+            return True
+        settings = self.store.settings()
+        path = self._resolve_startup_model_path("reranker_path", DEFAULT_RERANKER_NAME)
+        if path is None:
+            return False
+        legacy_gpu_setting = "reranker_gpu_layers"
+        requested = self.store._parse_setting(
+            settings.get("reranker_gpu_layers_requested", settings.get(legacy_gpu_setting)), -1
+        )
+        effective = self.store._parse_setting(settings.get(legacy_gpu_setting), requested)
+        self.load_reranker(
+            str(path), int(effective if effective is not None else -1),
+            requested_gpu_layers=int(requested if requested is not None else -1),
+        )
+        return self.reranker is not None
+
+
     def load_reranker(
         self, path: str, n_gpu_layers: int = -1, *,
         requested_gpu_layers: int | None = None,
@@ -483,12 +508,17 @@ class KnowledgeModelMixin:
             def unload() -> None:
                 model = self.reranker
                 if model is not None:
+                    # Detach service references only after an explicit close
+                    # succeeds. Then drop the final local reference and collect
+                    # cycles before the next native model is unloaded/loaded.
                     self._close_native_model(model)
                 self.reranker = None
                 self.reranker_path = None
                 self.reranker_name = None
                 self.reranker_gpu_layers = None
                 self.reranker_requested_gpu_layers = None
+                model = None
+                gc.collect()
 
             self._commit_operation(operation_commit, unload)
 
@@ -676,23 +706,15 @@ class KnowledgeModelMixin:
         # canonical per-user location is the default fallback, not an override
         # for a model the user deliberately selected.
         candidates: list[Path] = []
+        # Preserve only an explicitly selected absolute custom model path.
+        # Relative project/CWD paths are not searched in DocuNest.
         if isinstance(saved, str) and saved.strip():
             saved_path = Path(saved).expanduser()
             if saved_path.is_absolute():
                 candidates.append(saved_path)
-            else:
-                candidates.extend((PROJECT_ROOT / saved_path, Path.cwd() / saved_path))
         canonical = find_model_file(KNOWLEDGE_MODELS_DIR, default_name)
         if canonical is not None:
             candidates.append(canonical)
-        candidates.extend((
-            LEGACY_MODELS_ROOT / "embedder" / default_name,
-            LEGACY_MODELS_ROOT / default_name,
-            PROJECT_ROOT / default_name,
-            Path.cwd() / "models" / "embedder" / default_name,
-            Path.cwd() / "models" / default_name,
-            Path.cwd() / default_name,
-        ))
         for candidate in candidates:
             try:
                 if candidate.is_file():

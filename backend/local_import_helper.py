@@ -24,13 +24,13 @@ def helper_state_root(env=None, home: Path | None = None) -> Path:
     environment = os.environ if env is None else env
     user_home = Path.home() if home is None else Path(home)
     if environment.get("LOCALAPPDATA"):
-        root = Path(environment["LOCALAPPDATA"]) / "ModelChat"
+        root = Path(environment["LOCALAPPDATA"]) / "DocuNest"
     elif environment.get("APPDATA"):
-        root = Path(environment["APPDATA"]) / "ModelChat"
+        root = Path(environment["APPDATA"]) / "DocuNest"
     elif environment.get("XDG_DATA_HOME"):
-        root = Path(environment["XDG_DATA_HOME"]).expanduser() / "ModelChat"
+        root = Path(environment["XDG_DATA_HOME"]).expanduser() / "DocuNest"
     else:
-        root = user_home / ".local" / "share" / "ModelChat"
+        root = user_home / ".local" / "share" / "DocuNest"
     return root / _HELPER_RELATIVE_PATH
 
 

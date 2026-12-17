@@ -2,7 +2,7 @@
 <b>Do you have countless PDF and text files but can’t find what you need?
 Let DocuNest do the reading and find the answers for you!
 Chat with your own AI, search through your documents and get answers in a matter of seconds.
-Your AI. Your documents. Your computer. Your knowledge!</b><br>
+Your AI. Your documents. Your computer. Your knowledge! All stored locally. </b><br>
 If you need to search for a specific word or phrase, have a look at my repository "text snippets search".<br><br>
 
 

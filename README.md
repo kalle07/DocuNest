@@ -7,7 +7,7 @@ This app is similar to JanAi, LM-Studio and Anything-LM, but focuses exclusively
 If you need to search for a specific word or phrase, have a look at my repository "text snippets search".<br><br>
 
 
-**EXE install ONLY FOR WINDOWS 10+ and NVIDIA RTX GPU, Vukan for Nvidia and AMD GOU ...** <br>
+**EXE install ONLY FOR WINDOWS 10+ and NVIDIA RTX GPU, Vukan for Nvidia and AMD GPU ...** <br>
 -> download (~200-500MB exe) + ~3GB Models<br>
 https://github.com/kalle07/DocuNest/releases/download/alpha-1/DocuNest-Setup-1.0.0.exe
 

@@ -8,10 +8,8 @@ from __future__ import annotations
 
 from ..config import (
     CPU_MOE,
-    FLASH_ATTN,
     KV_UNIFIED,
     LAZY_MODE,
-    LOAD_MODE,
     MOE_CACHE_CPU_SHARE,
     MOE_CACHE_SIZE,
     N_CPU_MOE,
@@ -21,6 +19,8 @@ from ..config import (
     TYPE_V,
     VRAM_SAFETY_MARGIN_MIB,
 )
+from ..model_load_profiles import CHAT_LOAD_MODE_NAME
+
 from .dense import (
     _CONTEXT_ALIGNMENT,
     _CONTEXT_GROWTH_SAFETY_FACTOR,

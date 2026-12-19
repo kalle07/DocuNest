@@ -134,15 +134,17 @@ class ChatKnowledgeOperations:
                     "SELECT rank,chunk_id,document_id,index_version,chunk_size,chunk_overlap,chunk_index,"
                     "char_start,char_end,source_path,page_start,page_end,snippet_text,vector_distance,"
                     "rerank_score,embedding_rank,rerank_rank,embedding_query_ranks_json,"
-                    "query_rank_details_json FROM retrieval_sources WHERE retrieval_id=? ORDER BY rank",
+                    "query_rank_details_json,context_group_rank,context_group_score,context_group_size,merged_with_json "
+                    "FROM retrieval_sources WHERE retrieval_id=? ORDER BY rank",
                     (old_id,),
                 ).fetchall()
                 connection.executemany(
                     "INSERT INTO retrieval_sources "
                     "(retrieval_id,rank,chunk_id,document_id,index_version,chunk_size,chunk_overlap,chunk_index,"
                     "char_start,char_end,source_path,page_start,page_end,snippet_text,vector_distance,rerank_score,"
-                    "embedding_rank,rerank_rank,embedding_query_ranks_json,query_rank_details_json) "
-                    "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    "embedding_rank,rerank_rank,embedding_query_ranks_json,query_rank_details_json,"
+                    "context_group_rank,context_group_score,context_group_size,merged_with_json) "
+                    "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     [(
                         new_id, row["rank"], row["chunk_id"], row["document_id"],
                         row["index_version"], row["chunk_size"], row["chunk_overlap"],
@@ -150,7 +152,8 @@ class ChatKnowledgeOperations:
                         row["source_path"], row["page_start"], row["page_end"],
                         row["snippet_text"], row["vector_distance"], row["rerank_score"],
                         row["embedding_rank"], row["rerank_rank"], row["embedding_query_ranks_json"],
-                        row["query_rank_details_json"],
+                        row["query_rank_details_json"], row["context_group_rank"],
+                        row["context_group_score"], row["context_group_size"], row["merged_with_json"],
                     ) for row in sources],
                 )
 
@@ -266,7 +269,7 @@ class ChatKnowledgeOperations:
                     int(legacy["enabled"]) if legacy else 0,
                     int(legacy["use_reranker"]) if legacy else 1,
                     int(legacy["candidate_count"]) if legacy else 30,
-                    int(legacy["result_count"]) if legacy else 6,
+                    int(legacy["result_count"]) if legacy else 10,
                     now, now,
                 ),
             )
@@ -373,9 +376,9 @@ class ChatKnowledgeOperations:
         config["chat_id"] = chat_id
         config["enabled"] = bool(config["enabled"])
         config["use_reranker"] = bool(config["use_reranker"])
-        config["result_count"] = max(1, min(20, int(config.get("result_count", 6))))
+        config["result_count"] = max(1, min(1000, int(config.get("result_count", 10))))
         config["candidate_count"] = max(
-            config["result_count"], min(100, max(1, int(config.get("candidate_count", 30))))
+            config["result_count"], min(1000, max(1, int(config.get("candidate_count", 30))))
         )
         if not config.get("library_id"):
             config["library_id"] = first_library["id"] if first_library else "default"
@@ -405,9 +408,9 @@ class ChatKnowledgeOperations:
         selection = payload.get("selection", [])
         if not isinstance(selection, list):
             raise ValueError("Selection must be a list.")
-        result_count = max(1, min(20, int(payload.get("result_count", 6))))
+        result_count = max(1, min(1000, int(payload.get("result_count", 10))))
         candidate_count = max(
-            result_count, min(100, max(1, int(payload.get("candidate_count", 30))))
+            result_count, min(1000, max(1, int(payload.get("candidate_count", 30))))
         )
         enabled = int(bool(payload.get("enabled")))
         use_reranker = int(bool(payload.get("use_reranker", True)))
@@ -752,7 +755,8 @@ class ChatKnowledgeOperations:
                     "INSERT INTO retrieval_sources(retrieval_id,rank,chunk_id,document_id,index_version,chunk_size,"
                     "chunk_overlap,chunk_index,char_start,char_end,source_path,page_start,page_end,snippet_text,"
                     "vector_distance,rerank_score,embedding_rank,rerank_rank,embedding_query_ranks_json,"
-                    "query_rank_details_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    "query_rank_details_json,context_group_rank,context_group_score,context_group_size,merged_with_json) "
+                    "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (retrieval_id, rank, result["chunk_id"], result["document_id"],
                      result.get("index_version"), result.get("chunk_size"), result.get("chunk_overlap"),
                      result.get("chunk_index"), result.get("char_start"), result.get("char_end"),
@@ -760,7 +764,10 @@ class ChatKnowledgeOperations:
                      result.get("page_start"), result.get("page_end"), result["text"], result.get("distance"),
                      result.get("rerank_score"), result.get("embedding_rank"), result.get("rerank_rank"),
                      json.dumps(result.get("embedding_query_ranks", []), ensure_ascii=False),
-                     json.dumps(result.get("query_rank_details", []), ensure_ascii=False)),
+                     json.dumps(result.get("query_rank_details", []), ensure_ascii=False),
+                     result.get("context_group_rank"), result.get("context_group_score"),
+                     result.get("context_group_size"),
+                     json.dumps(result.get("merged_with", []), ensure_ascii=False)),
                 )
         return retrieval_id
 
@@ -776,7 +783,8 @@ class ChatKnowledgeOperations:
                 "SELECT rank,chunk_id,document_id,index_version,chunk_size,chunk_overlap,chunk_index,char_start,"
                 "char_end,source_path,page_start,page_end,snippet_text,vector_distance,rerank_score,"
                 "embedding_rank,rerank_rank,embedding_query_ranks_json,"
-                "query_rank_details_json FROM retrieval_sources "
+                "query_rank_details_json,context_group_rank,context_group_score,context_group_size,merged_with_json "
+                "FROM retrieval_sources "
                 "WHERE retrieval_id=? ORDER BY rank", (retrieval_id,),
             ).fetchall()
         return {
@@ -803,6 +811,10 @@ class ChatKnowledgeOperations:
                     "rerank_rank": row["rerank_rank"],
                     "embedding_query_ranks": json.loads(row["embedding_query_ranks_json"] or "[]"),
                     "query_rank_details": json.loads(row["query_rank_details_json"] or "[]"),
+                    "context_group_rank": row["context_group_rank"],
+                    "context_group_score": row["context_group_score"],
+                    "context_group_size": row["context_group_size"],
+                    "merged_with": json.loads(row["merged_with_json"] or "[]"),
                 }
                 for row in sources
             ],

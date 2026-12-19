@@ -12,7 +12,7 @@ class RetrievalPipelineMixin:
     """Focused retrieval responsibilities for RetrievalPipelineMixin."""
 
     def retrieve(self, query: str, *, library_id: str, document_ids: list[str],
-                 candidate_count: int = 30, result_count: int = 6, use_reranker: bool = True,
+                 candidate_count: int = 30, result_count: int = 10, use_reranker: bool = True,
                  chat_id: str | None = None,
                  cancel_event: threading.Event | None = None) -> dict[str, Any]:
         """Backward-compatible single-query retrieval wrapper."""
@@ -25,7 +25,7 @@ class RetrievalPipelineMixin:
 
     def retrieve_multi_query(
         self, queries: list[str], *, rerank_query: str, library_id: str,
-        document_ids: list[str], candidate_count: int = 30, result_count: int = 6,
+        document_ids: list[str], candidate_count: int = 30, result_count: int = 10,
         use_reranker: bool = True, chat_id: str | None = None,
         cancel_event: threading.Event | None = None,
     ) -> dict[str, Any]:
@@ -41,7 +41,7 @@ class RetrievalPipelineMixin:
 
     def _retrieve_multi_query_locked(
         self, queries: list[str], *, rerank_query: str, library_id: str,
-        document_ids: list[str], candidate_count: int = 30, result_count: int = 6,
+        document_ids: list[str], candidate_count: int = 30, result_count: int = 10,
         use_reranker: bool = True, chat_id: str | None = None,
         cancel_event: threading.Event | None = None,
     ) -> dict[str, Any]:
@@ -62,8 +62,8 @@ class RetrievalPipelineMixin:
         if not clean_queries:
             clean_queries = [str(rerank_query).strip()]
         try:
-            result_count = max(1, min(20, int(result_count)))
-            candidate_count = max(result_count, min(100, max(1, int(candidate_count))))
+            result_count = max(1, min(1000, int(result_count)))
+            candidate_count = max(result_count, min(1000, max(1, int(candidate_count))))
         except (TypeError, ValueError) as exc:
             raise ValueError("Knowledge candidate_count and result_count must be integers.") from exc
         if use_reranker and self.reranker is None:
@@ -173,6 +173,7 @@ class RetrievalPipelineMixin:
         )
         all_query_hits = consolidated["all_query_hits"]
         selected_chunk_key_set = consolidated["selected_chunk_key_set"]
+        target_group_count = consolidated["selected_group_count"]
         per_query_counts = consolidated["per_query_counts"]
         per_query_selected_counts = consolidated["per_query_selected_counts"]
         per_query_reranker_calls = consolidated["per_query_reranker_calls"]
@@ -233,8 +234,8 @@ class RetrievalPipelineMixin:
                 }
             # Keep original source cards separate from the merged chat context.
             display_items, chat_sources, sources = self._build_retrieval_context_outputs(
-                selected, refill_candidates, reranker_used=reranker_used,
-                cancel_event=cancel_event,
+                selected, refill_candidates, target_group_count=target_group_count,
+                reranker_used=reranker_used, cancel_event=cancel_event,
             )
             retrieval_id = self.store.record_retrieval(
                 chat_id, library_id, str(rerank_query), display_items, reranker_used
@@ -414,8 +415,8 @@ class RetrievalPipelineMixin:
             return {"retrieval_id": None, "sources": [], "chat_sources": [], "prompt_context": ""}
         library_id = str(knowledge.get("library_id") or "default")
         try:
-            result_count = max(1, min(20, int(knowledge.get("result_count", 6))))
-            candidate_count = max(result_count, min(100, max(1, int(knowledge.get("candidate_count", 30)))))
+            result_count = max(1, min(1000, int(knowledge.get("result_count", 10))))
+            candidate_count = max(result_count, min(1000, max(1, int(knowledge.get("candidate_count", 30)))))
         except (TypeError, ValueError) as exc:
             raise ValueError("Knowledge candidate_count and result_count must be integers.") from exc
         topic_ids = knowledge.get("topic_ids") or []

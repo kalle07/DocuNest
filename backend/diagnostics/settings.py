@@ -6,7 +6,6 @@ from typing import Any
 
 from ..config import (
     CPU_MOE,
-    FLASH_ATTN,
     KV_UNIFIED,
     MOE_CACHE_CPU_SHARE,
     MOE_CACHE_SIZE,
@@ -49,7 +48,6 @@ def _recommended_settings_payload(
         "type_v": str(current.get("type_v", TYPE_V)),
         "kv_unified": bool(current.get("kv_unified", KV_UNIFIED)),
         "offload_kqv": bool(current.get("offload_kqv", OFFLOAD_KQV)),
-        "flash_attn": bool(current.get("flash_attn", FLASH_ATTN)),
         "cpu_moe": bool(current.get("cpu_moe", CPU_MOE)),
         "n_cpu_moe": int(current.get("n_cpu_moe", N_CPU_MOE)),
         "moe_cache_size_gib": float(

@@ -156,7 +156,7 @@ class KnowledgeChatSettingsRequest(BaseModel):
     library_id: str = Field(default="default", min_length=1, max_length=128)
     enabled: bool = False
     use_reranker: bool = True
-    candidate_count: int = Field(default=30, ge=1, le=100)
-    result_count: int = Field(default=6, ge=1, le=20)
+    candidate_count: int = Field(default=30, ge=1, le=1000)
+    result_count: int = Field(default=10, ge=1, le=1000)
     selection: list[dict[str, Any]] = Field(default_factory=list, max_length=5000)
     profiles: list[dict[str, Any]] = Field(default_factory=list, max_length=5000)

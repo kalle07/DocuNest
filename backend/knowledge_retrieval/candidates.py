@@ -5,7 +5,7 @@ from __future__ import annotations
 import threading
 from typing import Any
 
-from ..knowledge_common import KnowledgeRetrievalCancelled
+from ..knowledge_common import KnowledgeRetrievalCancelled, VECTOR_SEARCH_METRIC
 
 
 class RetrievalCandidatesMixin:
@@ -123,6 +123,13 @@ class RetrievalCandidatesMixin:
             if max_available is not None:
                 requested_limit = min(requested_limit, max_available)
             search = table.search(query_vector)
+            set_metric = getattr(search, "metric", None)
+            if not callable(set_metric):
+                raise RuntimeError(
+                    "The installed LanceDB query builder cannot explicitly select a vector metric. "
+                    "Update LanceDB to a version that supports query.metric()."
+                )
+            search = set_metric(VECTOR_SEARCH_METRIC)
             nprobes = getattr(search, "nprobes", None)
             if callable(nprobes):
                 search = nprobes(10)

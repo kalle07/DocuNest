@@ -15,10 +15,8 @@ from typing import Any
 
 from ..config import (
     CPU_MOE,
-    FLASH_ATTN,
     KV_UNIFIED,
     LAZY_MODE,
-    LOAD_MODE,
     MOE_CACHE_SIZE,
     OFFLOAD_KQV,
     TYPE_K,
@@ -27,6 +25,7 @@ from ..config import (
 )
 
 from ..storage.paths import APP_DATA_DIR
+from ..model_load_profiles import CHAT_LOAD_MODE_NAME
 
 _PROFILE_VERSION = 1
 _BUNDLED_PROFILE_PATH = Path(__file__).resolve().parents[1] / "vram_profiles.json"
@@ -78,10 +77,9 @@ def _profile_identity(
         "type_k": str(settings.get("type_k", TYPE_K)),
         "type_v": str(settings.get("type_v", TYPE_V)),
         "kv_unified": bool(settings.get("kv_unified", KV_UNIFIED)),
-        "load_mode": LOAD_MODE,
+        "load_mode": CHAT_LOAD_MODE_NAME,
         "lazy_mode": LAZY_MODE,
         "offload_kqv": bool(OFFLOAD_KQV),
-        "flash_attn": bool(FLASH_ATTN),
         "cpu_moe": bool(settings.get("cpu_moe", CPU_MOE)),
         "moe_cache_size": int(settings.get("moe_cache_size", MOE_CACHE_SIZE)),
     }

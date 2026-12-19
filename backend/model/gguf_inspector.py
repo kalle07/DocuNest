@@ -513,7 +513,6 @@ def inspect_gguf_model(model_path: str | Path) -> dict[str, Any]:
             "type_v": "q8_0",
             "kv_unified": True,
             "offload_kqv": True,
-            "flash_attn": True,
             "cpu_moe": False,
             "n_cpu_moe": int(file_size_guess["suggested_n_cpu_moe"]),
             "moe_cache_size_gib": 0.0,

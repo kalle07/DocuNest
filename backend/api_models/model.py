@@ -22,7 +22,6 @@ class ModelRuntimeSettings(BaseModel):
     type_v: Literal["f32", "f16", "bf16", "q8_0", "q5_1", "q5_0", "q4_1", "q4_0"] = "q8_0"
     kv_unified: bool = True
     offload_kqv: bool = True
-    flash_attn: bool = True
     cpu_moe: bool = False
     n_cpu_moe: int = Field(default=0, ge=0, le=4096)
     moe_cache_size_gib: float = Field(default=0.0, ge=0, le=128)

@@ -105,6 +105,7 @@ class QueryConsolidationMixin:
         all_query_hits: dict[tuple[str, ...], dict[str, Any]] = {}
         selected_chunk_keys: list[tuple[str, ...]] = []
         selected_chunk_key_set: set[tuple[str, ...]] = set()
+        selected_group_signatures: set[tuple[tuple[str, ...], ...]] = set()
         per_query_counts: list[int] = []
         per_query_selected_counts: list[int] = []
         per_query_reranker_calls: list[int] = []
@@ -171,13 +172,26 @@ class QueryConsolidationMixin:
                     "distance": item.get("distance"),
                 }]
 
-            query_selected = prepared[:result_count]
-            per_query_selected_counts.append(len(query_selected))
-            for item in query_selected:
-                stable_key = self._retrieval_candidate_key(item)
-                if stable_key not in selected_chunk_key_set:
-                    selected_chunk_key_set.add(stable_key)
-                    selected_chunk_keys.append(stable_key)
+            # Consolidate overlap groups only after every original candidate
+            # has received its own reranker score. Select Top-K groups, not
+            # Top-K raw chunks, so overlapping small/large chunks consume one
+            # context slot while both retain their independent scores.
+            query_groups = self._build_ranked_chat_context_groups(
+                prepared, reranker_used=reranker_used
+            )
+            query_selected_groups = query_groups[:result_count]
+            per_query_selected_counts.append(len(query_selected_groups))
+            for group in query_selected_groups:
+                member_keys = tuple(sorted(
+                    self._retrieval_candidate_key(member)
+                    for member in group["members"]
+                ))
+                selected_group_signatures.add(member_keys)
+                for member in group["members"]:
+                    stable_key = self._retrieval_candidate_key(member)
+                    if stable_key not in selected_chunk_key_set:
+                        selected_chunk_key_set.add(stable_key)
+                        selected_chunk_keys.append(stable_key)
 
             # Preserve the strongest occurrence from the complete per-query
             # ranking, including a better occurrence below that query's Top-K.
@@ -192,6 +206,8 @@ class QueryConsolidationMixin:
             "all_query_hits": all_query_hits,
             "selected_chunk_keys": selected_chunk_keys,
             "selected_chunk_key_set": selected_chunk_key_set,
+            "selected_group_count": len(selected_group_signatures),
+            "selected_group_signatures": selected_group_signatures,
             "per_query_counts": per_query_counts,
             "per_query_selected_counts": per_query_selected_counts,
             "per_query_reranker_calls": per_query_reranker_calls,

@@ -14,13 +14,14 @@ import llama_cpp
 from llama_cpp import Llama
 
 from ..config import (
-    CPU_MOE, ENABLE_SPECULATIVE_MTP, FLASH_ATTN, KV_UNIFIED, LAZY_MODE,
-    LOAD_MODE, MOE_CACHE_CPU_SHARE, MOE_CACHE_SIZE,
+    CPU_MOE, ENABLE_SPECULATIVE_MTP, KV_UNIFIED, LAZY_MODE,
+    MOE_CACHE_CPU_SHARE, MOE_CACHE_SIZE,
     MTP_DRAFT_N_MAX, MTP_DRAFT_P_MIN, N_CPU_MOE, N_GPU_LAYERS,
     LLAMA_LOAD_LOG_DIR, N_THREADS, OFFLOAD_KQV, SAVE_LLAMA_LOAD_LOG,
     TYPE_K, TYPE_V, VERBOSITY, KV_CACHE_TYPE_IDS, kv_cache_type_id,
 )
 from ..diagnostics.logs import extract_backend_events, format_model_parameter_check
+from ..model_load_profiles import build_chat_model_load_options
 from ..diagnostics.recommendations import estimate_optimal_parameters
 
 
@@ -79,7 +80,6 @@ def build_model_kwargs(
         "type_v": kv_cache_type_id(type_v),
         "kv_unified": bool(option("kv_unified", KV_UNIFIED)),
         "offload_kqv": bool(option("offload_kqv", OFFLOAD_KQV)),
-        "flash_attn": bool(option("flash_attn", FLASH_ATTN)),
         "cpu_moe": cpu_moe,
         "n_cpu_moe": n_cpu_moe,
         "moe_cache_size": int(moe_cache_size_gib * 1024**3),
@@ -87,10 +87,7 @@ def build_model_kwargs(
         "n_threads": N_THREADS,
         # Resolve both loading policies from the installed llama-cpp-python
         # enum namespaces. These are separate constructor parameters.
-        "load_mode": getattr(
-            llama_cpp.llama_load_mode,
-            f"LLAMA_LOAD_MODE_{LOAD_MODE}",
-        ),
+        **build_chat_model_load_options(llama_cpp),
         "lazy_mode": getattr(
             llama_cpp.llama_lazy_mode,
             f"LLAMA_LAZY_MODE_{LAZY_MODE}",

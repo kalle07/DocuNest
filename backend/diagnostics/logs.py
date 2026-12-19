@@ -6,7 +6,8 @@ import ast
 import re
 from typing import Any
 
-from ..config import KV_CACHE_TYPE_IDS, LAZY_MODE, LOAD_MODE, TYPE_K, TYPE_V
+from ..config import KV_CACHE_TYPE_IDS, LAZY_MODE, TYPE_K, TYPE_V
+from ..model_load_profiles import CHAT_LOAD_MODE_NAME
 
 def extract_backend_events(log_text: str) -> list[str]:
     """Extract actual log messages and discard BackendEvent wrappers."""
@@ -114,7 +115,7 @@ def _normalise_runtime_value(parameter: str, value: str) -> str:
     actual = value.strip().strip("\"'").lower()
     if parameter == "load_mode":
         actual = actual.removeprefix("llama_load_mode_")
-        # llama.cpp versions use both mmap+mlock and MMAP_MLOCK spellings.
+        # Normalize enum names and native log spellings.
         return re.sub(r"[^a-z0-9]", "", actual)
     if parameter == "lazy_mode":
         actual = actual.removeprefix("llama_lazy_mode_")
@@ -226,7 +227,7 @@ def format_model_parameter_check(
     dynamic_type_k = _KV_TYPE_NAMES_BY_ID.get(model_kwargs.get("type_k"), TYPE_K)
     dynamic_type_v = _KV_TYPE_NAMES_BY_ID.get(model_kwargs.get("type_v"), TYPE_V)
     settings = (
-        ("load_mode", "load_mode", LOAD_MODE, "enum", "LLAMA_LOAD_MODE_"),
+        ("load_mode", "load_mode", CHAT_LOAD_MODE_NAME, "enum", "LLAMA_LOAD_MODE_"),
         ("lazy_mode", "lazy_mode", LAZY_MODE, "enum", "LLAMA_LAZY_MODE_"),
         ("verbosity", "verbosity", None, "value", ""),
         ("kv_unified", "kv_unified", None, "bool", ""),

@@ -11,24 +11,34 @@ class RetrievalContextMixin:
     """Focused retrieval responsibilities for RetrievalContextMixin."""
 
     @classmethod
-    def _build_chat_context_passages(
+    def _build_ranked_chat_context_groups(
         cls,
         candidates: list[dict[str, Any]],
         *,
         reranker_used: bool,
     ) -> list[dict[str, Any]]:
-        """Build chat passages after reranking; without reranking, preserve candidates as-is."""
+        """Group overlapping original chunks after independent reranker scoring.
+
+        Each group is ranked by its best individual member score. The reranker
+        never sees stitched text, and every original member remains available
+        for diagnostics and source display.
+        """
         if not candidates:
             return []
-        # Overlap comparison is explicitly a post-reranker operation. If the
-        # reranker is disabled or unavailable, do not inspect raw text here.
-        if not reranker_used:
-            return [dict(item) for item in candidates]
 
         ordered = sorted(
             candidates,
             key=lambda item: cls._candidate_sort_value(item, reranker_used=reranker_used),
         )
+        if not reranker_used:
+            groups = [
+                {"members": [item], "passage": dict(item)}
+                for item in ordered
+            ]
+            for rank, group in enumerate(groups, start=1):
+                group["passage"]["context_group_rank"] = rank
+            return groups
+
         parent = list(range(len(ordered)))
 
         def find(index: int) -> int:
@@ -43,8 +53,8 @@ class RetrievalContextMixin:
             if left_root != right_root:
                 parent[right_root] = left_root
 
-        # Chunk pools are small (bounded by the retrieval candidate limit). Only
-        # compare within one source document; no cross-document merge is possible.
+        # Compare only chunks from the same source document. Different chunk
+        # profiles of one document may merge; different documents never do.
         by_document: dict[str, list[int]] = {}
         for index, item in enumerate(ordered):
             document_id = str(item.get("document_id") or "")
@@ -62,22 +72,26 @@ class RetrievalContextMixin:
         for index, item in enumerate(ordered):
             components.setdefault(find(index), []).append(item)
 
-        chat_passages: list[dict[str, Any]] = []
+        groups: list[dict[str, Any]] = []
         for members in components.values():
             if len(members) == 1:
-                chat_passages.append(dict(members[0]))
+                groups.append({"members": members, "passage": dict(members[0])})
                 continue
+
             stitched = cls._stitch_chunk_group(members)
             if stitched is None:
-                # A failed consistency check must never destroy source text.
-                chat_passages.extend(dict(item) for item in members)
+                # Conflicting offsets or missing source text must never lose
+                # content. Keep every member as an independent passage.
+                groups.extend(
+                    {"members": [item], "passage": dict(item)}
+                    for item in members
+                )
                 continue
+
             merged_text, char_start, char_end = stitched
             best = min(
                 members,
-                key=lambda item: cls._candidate_sort_value(
-                    item, reranker_used=reranker_used
-                ),
+                key=lambda item: cls._candidate_sort_value(item, reranker_used=True),
             )
             merged = dict(best)
             merged["text"] = merged_text
@@ -93,13 +107,7 @@ class RetrievalContextMixin:
                 "char_end": item.get("char_end"),
                 "rerank_score": item.get("rerank_score"),
                 "rerank_rank": item.get("rerank_rank"),
-                "source_index": item.get("source_index"),
             } for item in members]
-            merged["source_indices"] = sorted({
-                int(item["source_index"])
-                for item in members
-                if item.get("source_index") is not None
-            })
             merged["chunk_ids"] = list(dict.fromkeys(
                 str(item.get("chunk_id") or "") for item in members if item.get("chunk_id")
             ))
@@ -124,12 +132,36 @@ class RetrievalContextMixin:
                         if value not in combined:
                             combined.append(value)
                 merged[field] = combined
-            chat_passages.append(merged)
+            groups.append({"members": members, "passage": merged})
 
-        chat_passages.sort(
-            key=lambda item: cls._candidate_sort_value(item, reranker_used=reranker_used)
+        groups.sort(
+            key=lambda group: cls._candidate_sort_value(
+                group["passage"], reranker_used=reranker_used
+            )
         )
-        return chat_passages
+        for rank, group in enumerate(groups, start=1):
+            group["passage"]["context_group_rank"] = rank
+            group["passage"]["context_group_score"] = (
+                group["passage"].get("rerank_score") if reranker_used
+                else group["passage"].get("distance")
+            )
+        return groups
+
+
+    @classmethod
+    def _build_chat_context_passages(
+        cls,
+        candidates: list[dict[str, Any]],
+        *,
+        reranker_used: bool,
+    ) -> list[dict[str, Any]]:
+        """Compatibility wrapper returning only ranked context passage rows."""
+        return [
+            dict(group["passage"])
+            for group in cls._build_ranked_chat_context_groups(
+                candidates, reranker_used=reranker_used
+            )
+        ]
 
 
     def _build_retrieval_context_outputs(
@@ -137,22 +169,25 @@ class RetrievalContextMixin:
         selected: list[dict[str, Any]],
         refill_candidates: list[dict[str, Any]],
         *,
+        target_group_count: int,
         reranker_used: bool,
         cancel_event: threading.Event | None,
     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
-        """Build separate original source cards and merged chat passages.
+        """Select final ranked groups while retaining all original source chunks.
 
-        If merging reduces the context count, refill from the next candidate in
-        reranker order. Original passages are never replaced in the user view.
+        Initial candidates have already been selected as Top-K groups per query.
+        If cross-query overlap collapses those groups, candidates from the
+        remaining per-query rankings refill the missing group slots. All
+        reranker scores remain attached to their original unmerged chunks.
         """
-        display_items = list(selected)
-        target_chat_count = len(selected)
-        used_candidate_keys = {self._retrieval_candidate_key(item) for item in display_items}
-        chat_sources = self._build_chat_context_passages(
-            display_items, reranker_used=reranker_used
+        candidate_pool = list(selected)
+        used_candidate_keys = {self._retrieval_candidate_key(item) for item in candidate_pool}
+        groups = self._build_ranked_chat_context_groups(
+            candidate_pool, reranker_used=reranker_used
         )
+        target_group_count = max(0, int(target_group_count))
 
-        if reranker_used and len(chat_sources) < target_chat_count:
+        if len(groups) < target_group_count:
             refill_candidates.sort(
                 key=lambda item: self._candidate_sort_value(item, reranker_used=reranker_used)
             )
@@ -162,19 +197,42 @@ class RetrievalContextMixin:
                 if candidate_key in used_candidate_keys:
                     continue
                 used_candidate_keys.add(candidate_key)
-                display_items.append(candidate)
-                chat_sources = self._build_chat_context_passages(
-                    display_items, reranker_used=reranker_used
+                candidate_pool.append(candidate)
+                groups = self._build_ranked_chat_context_groups(
+                    candidate_pool, reranker_used=reranker_used
                 )
-                if len(chat_sources) >= target_chat_count:
+                if len(groups) >= target_group_count:
                     break
 
-        # Assign stable one-based source IDs before constructing merged passage
-        # references so each chat passage can point back to original source cards.
+        selected_groups = groups[:target_group_count] if target_group_count else []
+
+        # A source chunk appears once in the display list even if multiple
+        # query groups selected it. Preserve its own original score and rank.
+        member_by_key: dict[tuple[str, ...], dict[str, Any]] = {}
+        group_by_member: dict[tuple[str, ...], tuple[int, dict[str, Any]]] = {}
+        for group_rank, group in enumerate(selected_groups, start=1):
+            for member in group["members"]:
+                key = self._retrieval_candidate_key(member)
+                member_by_key.setdefault(key, dict(member))
+                group_by_member[key] = (group_rank, group)
+
+        display_items = sorted(
+            member_by_key.values(),
+            key=lambda item: self._candidate_sort_value(item, reranker_used=reranker_used),
+        )
+        source_index_by_key: dict[tuple[str, ...], int] = {}
+        source_metadata_by_index: dict[int, dict[str, Any]] = {}
         sources: list[dict[str, Any]] = []
+
         for source_index, item in enumerate(display_items, start=1):
+            key = self._retrieval_candidate_key(item)
+            source_index_by_key[key] = source_index
+            group_rank, group = group_by_member[key]
             item["source_index"] = source_index
-            sources.append({
+            item["context_group_rank"] = group_rank
+            item["context_group_score"] = group["passage"].get("context_group_score")
+            item["context_group_size"] = len(group["members"])
+            source_record = {
                 "source_index": source_index,
                 "chunk_id": item["chunk_id"], "document_id": item["document_id"],
                 "index_version": item.get("index_version"),
@@ -196,44 +254,47 @@ class RetrievalContextMixin:
                 "query_sources": item.get("query_sources", []),
                 "matched_queries": item.get("matched_queries", []),
                 "query_rank_details": item.get("query_rank_details", []),
-            })
+                "context_group_rank": group_rank,
+                "context_group_score": group["passage"].get("context_group_score"),
+                "context_group_size": len(group["members"]),
+            }
+            source_metadata_by_index[source_index] = source_record
+            sources.append(source_record)
 
-        # Rebuild chat-source references after display indices have been assigned.
-        chat_sources = self._build_chat_context_passages(
-            display_items, reranker_used=reranker_used
-        )
-        source_by_index = {
-            int(source["source_index"]): source
-            for source in sources if source.get("source_index") is not None
-        }
-        for chat_passage in chat_sources:
-            if not chat_passage.get("is_merged"):
-                continue
-            group_indices = sorted({
-                int(value) for value in chat_passage.get("source_indices", [])
-                if value is not None
-            })
-            if len(group_indices) < 2:
-                continue
-            for source_index in group_indices:
-                source_record = source_by_index.get(source_index)
-                if source_record is None:
-                    continue
-                merged_with = []
-                for peer_index in group_indices:
-                    if peer_index == source_index:
+        chat_sources: list[dict[str, Any]] = []
+        for group_rank, group in enumerate(selected_groups, start=1):
+            passage = dict(group["passage"])
+            member_indices = [
+                source_index_by_key[self._retrieval_candidate_key(member)]
+                for member in group["members"]
+                if self._retrieval_candidate_key(member) in source_index_by_key
+            ]
+            passage["context_group_rank"] = group_rank
+            passage["context_group_score"] = group["passage"].get("context_group_score")
+            passage["source_indices"] = member_indices
+            if len(member_indices) == 1:
+                passage["source_index"] = member_indices[0]
+            else:
+                passage.pop("source_index", None)
+            chat_sources.append(passage)
+
+            if len(member_indices) > 1:
+                for source_index in member_indices:
+                    source_record = source_metadata_by_index.get(source_index)
+                    if source_record is None:
                         continue
-                    peer = source_by_index.get(peer_index)
-                    if peer is None:
-                        continue
-                    merged_with.append({
-                        "source_index": peer_index,
-                        "chunk_id": peer.get("chunk_id"),
-                        "chunk_size": peer.get("chunk_size"),
-                    })
-                if merged_with:
+                    merged_with = [
+                        {
+                            "source_index": peer_index,
+                            "chunk_id": source_metadata_by_index[peer_index].get("chunk_id"),
+                            "chunk_size": source_metadata_by_index[peer_index].get("chunk_size"),
+                        }
+                        for peer_index in member_indices if peer_index != source_index
+                    ]
                     source_record["merged_with"] = merged_with
+                    display_items[source_index - 1]["merged_with"] = merged_with
         return display_items, chat_sources, sources
+
 
     @staticmethod
     def _build_retrieval_prompt_context(chat_sources: list[dict[str, Any]]) -> str:

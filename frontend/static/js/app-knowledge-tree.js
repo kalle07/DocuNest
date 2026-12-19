@@ -1390,6 +1390,31 @@ async function refreshKnowledgeAfterTopicDeletion(libraryId, deletedTopicIds, so
 }
 
 /**
+ * Sets an editable Top-K field. Its datalist provides optional preset values.
+ *
+ * @param {string} inputId - Number input element ID.
+ * @param {number} value - Validated Top-K value.
+ * @returns {void} No value.
+ */
+function setKnowledgeTopKControl(inputId, value) {
+  const input = document.getElementById(inputId);
+  if (input) input.value = String(value);
+}
+
+/**
+ * Reads a stored Top-K setting and protects the UI from invalid legacy values.
+ *
+ * @param {*} value - Stored setting value.
+ * @param {number} fallback - Default used when the stored value is invalid.
+ * @returns {number} Integer from 1 through 1000.
+ */
+function normalizeKnowledgeTopK(value, fallback) {
+  const parsed = Number(value);
+  return Number.isInteger(parsed) && parsed >= 1 && parsed <= 1000
+    ? parsed : fallback;
+}
+
+/**
  * Loads the active chat Knowledge selections and profiles.
  *
  * @returns {Promise<void>} Resolves when the operation completes.
@@ -1407,17 +1432,14 @@ async function loadKnowledgeChatState() {
   ingestLibrarySelect.value = parserLibraryId;
   document.getElementById('chat-use-knowledge').checked = Boolean(knowledgeChatState.enabled);
   document.getElementById('chat-use-reranker').checked = Boolean(knowledgeChatState.use_reranker);
-  document.getElementById('chat-result-count').value = String(knowledgeChatState.result_count || 6);
-  const finalSnippetCount = Number(document.getElementById('chat-result-count').value) || 6;
-  const candidateCountSelect = document.getElementById('chat-candidate-count');
-  const savedCandidateCount = Math.max(finalSnippetCount, Math.min(100, Number(knowledgeChatState.candidate_count) || 30));
-  const savedCandidateValue = String(savedCandidateCount);
-  if (![...candidateCountSelect.options].some(option => option.value === savedCandidateValue)) {
-    candidateCountSelect.add(new Option(savedCandidateValue, savedCandidateValue));
-  }
-  candidateCountSelect.value = savedCandidateValue;
+  const finalSnippetCount = normalizeKnowledgeTopK(knowledgeChatState.result_count, 10);
+  const savedCandidateCount = Math.max(
+    finalSnippetCount, normalizeKnowledgeTopK(knowledgeChatState.candidate_count, 30)
+  );
+  setKnowledgeTopKControl('chat-result-count', finalSnippetCount);
+  setKnowledgeTopKControl('chat-candidate-count', savedCandidateCount);
   knowledgeChatState.result_count = finalSnippetCount;
-  knowledgeChatState.candidate_count = Number(candidateCountSelect.value) || 30;
+  knowledgeChatState.candidate_count = savedCandidateCount;
   await loadKnowledgeTree(libraryId);
   if (parserLibraryId !== libraryId) {
     ingestKnowledgeTree = await knowledgeApi(

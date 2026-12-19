@@ -22,6 +22,7 @@ let sessionId = legacySessionId;
 
 const chatElement = document.getElementById('chat');
 const messagesElement = document.getElementById('messages');
+const chatScrollBottomButton = document.getElementById('chat-scroll-bottom');
 const welcomeElement = document.getElementById('welcome');
 const formElement = document.getElementById('chat-form');
 const inputElement = document.getElementById('message-input');
@@ -93,6 +94,7 @@ const knowledgePdfProgressLabel = document.getElementById('knowledge-pdf-progres
 const knowledgeEmbeddingProgress = document.getElementById('knowledge-embedding-progress');
 const knowledgeEmbeddingProgressLabel = document.getElementById('knowledge-embedding-progress-label');
 const knowledgeJobDetails = document.getElementById('knowledge-job-details');
+const knowledgeJobDetailsCopyButton = document.getElementById('knowledge-job-details-copy');
 const knowledgeLogViewport = document.getElementById('knowledge-log-viewport');
 const knowledgeActivityEvents = document.getElementById('knowledge-activity-events');
 const knowledgeActivityClearButton = document.getElementById('knowledge-activity-clear');
@@ -106,11 +108,17 @@ if (knowledgeLogViewport && knowledgeJobDetails && typeof MutationObserver !== '
     followKnowledgeLog = remaining < 24;
   });
   const knowledgeLogObserver = new MutationObserver(() => {
+    if (knowledgeJobDetailsCopyButton) {
+      knowledgeJobDetailsCopyButton.hidden = !String(knowledgeJobDetails.textContent || '').trim();
+    }
     if (followKnowledgeLog) knowledgeLogViewport.scrollTop = knowledgeLogViewport.scrollHeight;
   });
   knowledgeLogObserver.observe(knowledgeJobDetails, {childList: true, characterData: true, subtree: true});
   if (knowledgeActivityEvents) {
     knowledgeLogObserver.observe(knowledgeActivityEvents, {childList: true, characterData: true, subtree: true});
+  }
+  if (knowledgeJobDetailsCopyButton) {
+    knowledgeJobDetailsCopyButton.hidden = !String(knowledgeJobDetails.textContent || '').trim();
   }
 }
 
@@ -125,12 +133,30 @@ function isKnowledgeActivityVisible(severity) {
   return ['warning', 'error'].includes(String(severity ?? '').trim().toLowerCase());
 }
 
+/**
+ * Creates a small copy control for a full, untruncated diagnostic message.
+ * @param {string} action - Dataset action used by delegated click handlers.
+ * @param {number} index - Message index in its backing array.
+ * @param {string} label - Accessible button label.
+ * @returns {HTMLButtonElement} Copy control.
+ */
+function createDiagnosticCopyButton(action, index, label) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'diagnostic-copy-button';
+  button.textContent = 'Copy';
+  button.dataset[action] = String(index);
+  button.title = label;
+  button.setAttribute('aria-label', label);
+  return button;
+}
+
 /** Render stored warnings and errors without interpreting backend text as HTML. */
 function renderKnowledgeActivityLog() {
   if (!knowledgeActivityEvents) return;
   knowledgeActivityEvents.replaceChildren();
-  for (const entry of knowledgeActivityEntries) {
-    if (!isKnowledgeActivityVisible(entry.severity)) continue;
+  knowledgeActivityEntries.forEach((entry, index) => {
+    if (!isKnowledgeActivityVisible(entry.severity)) return;
     const row = document.createElement('div');
     row.className = `knowledge-activity-entry is-${entry.severity}`;
     const time = document.createElement('span');
@@ -142,10 +168,13 @@ function renderKnowledgeActivityLog() {
     const message = document.createElement('span');
     message.className = 'knowledge-activity-message';
     message.textContent = entry.message;
-    row.append(time, source, message);
+    const copyButton = createDiagnosticCopyButton(
+      'copyKnowledgeActivityIndex', index, `Copy full ${entry.severity} message`
+    );
+    row.append(time, source, message, copyButton);
     row.title = entry.message;
     knowledgeActivityEvents.append(row);
-  }
+  });
 }
 
 /**
@@ -159,7 +188,7 @@ function renderKnowledgeActivityLog() {
 function appendKnowledgeActivityLog(severity, source, value, metadata = {}) {
   const normalizedSeverity = String(severity ?? '').trim().toLowerCase();
   if (!isKnowledgeActivityVisible(normalizedSeverity)) return;
-  const message = String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, 1800);
+  const message = String(value ?? '').trim();
   if (!message) return;
   const entry = {
     time: metadata.timestamp ? new Date(metadata.timestamp).toLocaleTimeString() : new Date().toLocaleTimeString(),
@@ -173,11 +202,8 @@ function appendKnowledgeActivityLog(severity, source, value, metadata = {}) {
   if (previous && previous.source === entry.source && previous.severity === entry.severity
       && previous.message === entry.message && previous.phase === entry.phase) return;
   knowledgeActivityEntries.push(entry);
-  let removedIndex = -1;
   if (knowledgeActivityEntries.length > KNOWLEDGE_ACTIVITY_MAX_ENTRIES) {
-    const infoIndex = knowledgeActivityEntries.findIndex(item => item.severity === 'info');
-    removedIndex = infoIndex >= 0 ? infoIndex : 0;
-    knowledgeActivityEntries.splice(removedIndex, 1);
+    knowledgeActivityEntries.splice(0, knowledgeActivityEntries.length - KNOWLEDGE_ACTIVITY_MAX_ENTRIES);
   }
   try {
     localStorage.setItem(KNOWLEDGE_ACTIVITY_STORAGE_KEY, JSON.stringify(knowledgeActivityEntries));
@@ -186,21 +212,9 @@ function appendKnowledgeActivityLog(severity, source, value, metadata = {}) {
     console.warn('Could not persist Knowledge Activity log:', error);
   }
   if (knowledgeActivityEvents) {
-    const row = document.createElement('div');
-    row.className = `knowledge-activity-entry is-${entry.severity}`;
-    const time = document.createElement('span');
-    time.className = 'knowledge-activity-time';
-    time.textContent = entry.time;
-    const sourceElement = document.createElement('span');
-    sourceElement.className = 'knowledge-activity-source';
-    sourceElement.textContent = entry.source;
-    const messageElement = document.createElement('span');
-    messageElement.className = 'knowledge-activity-message';
-    messageElement.textContent = entry.message;
-    row.append(time, sourceElement, messageElement);
-    row.title = entry.message;
-    if (removedIndex >= 0) knowledgeActivityEvents.children[removedIndex]?.remove();
-    knowledgeActivityEvents.append(row);
+    // Re-render so each per-entry Copy button always points at the right
+    // backing entry after the bounded log removes its oldest item.
+    renderKnowledgeActivityLog();
     if (knowledgeLogViewport) knowledgeLogViewport.scrollTop = knowledgeLogViewport.scrollHeight;
   }
 }
@@ -375,7 +389,7 @@ let appLogEntries = [];
 function renderAppLog() {
   if (!appLogLines) return;
   appLogLines.replaceChildren();
-  for (const entry of appLogEntries) {
+  appLogEntries.forEach((entry, index) => {
     const row = document.createElement('div');
     row.className = `app-log-entry${entry.severity === 'error' ? ' is-error' : ' is-warning'}`;
     row.title = entry.message;
@@ -388,9 +402,12 @@ function renderAppLog() {
     const message = document.createElement('span');
     message.className = 'app-log-message';
     message.textContent = entry.message;
-    row.append(time, source, message);
+    const copyButton = createDiagnosticCopyButton(
+      'copyAppLogIndex', index, `Copy full ${entry.severity} message`
+    );
+    row.append(time, source, message, copyButton);
     appLogLines.append(row);
-  }
+  });
   if (appLogViewport) appLogViewport.scrollTop = appLogViewport.scrollHeight;
 }
 
@@ -418,7 +435,7 @@ function classifyAppLogSeverity(message) {
  * @returns {void}
  */
 function appendAppLog(source, value, isError = false) {
-  const message = String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, 1800);
+  const message = String(value ?? '').trim();
   if (!message || !appLogLines) return;
 
   const severity = isError ? 'error' : classifyAppLogSeverity(message);
@@ -466,7 +483,8 @@ try {
   const storedLog = JSON.parse(localStorage.getItem(APP_LOG_STORAGE_KEY) || '[]');
   if (Array.isArray(storedLog)) {
     appLogEntries = storedLog
-      .filter(item => item && typeof item.message === 'string')
+      .filter(item => item && typeof item.message === 'string'
+        && item.source !== 'KNOWLEDGE DETAIL')
       .map(item => {
         const severity = item.error ? 'error' : (item.severity || classifyAppLogSeverity(item.message));
         return severity === 'error' || severity === 'warning'
@@ -485,11 +503,53 @@ renderAppLog();
 [
   ['runtime-status', 'CHAT'],
   ['knowledge-job-status', 'KNOWLEDGE'],
-  ['knowledge-job-details', 'KNOWLEDGE DETAIL'],
   ['knowledge-embedder-status', 'EMBEDDER'],
   ['knowledge-reranker-status', 'RERANKER'],
   ['knowledge-maintenance-status', 'STORAGE'],
 ].forEach(([id, source]) => captureStatusInAppLog(document.getElementById(id), source));
+
+/**
+ * Copies one complete diagnostic message from its backing entry array.
+ * @param {Array<Object>} entries - Diagnostic entries.
+ * @param {number|string} index - Selected entry index.
+ * @param {HTMLButtonElement} button - Copy control receiving feedback.
+ * @returns {Promise<void>} Resolves after the copy attempt.
+ */
+async function copyDiagnosticEntry(entries, index, button) {
+  const entry = entries[Number(index)];
+  if (!entry || !button) return;
+  try {
+    await copyTextToClipboard(entry.message);
+    showCopiedFeedback(button);
+  } catch (error) {
+    button.title = `Copy failed: ${error.message || error}`;
+    console.warn('Could not copy diagnostic message:', error);
+  }
+}
+
+appLogLines?.addEventListener('click', event => {
+  const button = event.target.closest('[data-copy-app-log-index]');
+  if (!button) return;
+  copyDiagnosticEntry(appLogEntries, button.dataset.copyAppLogIndex, button);
+});
+
+knowledgeActivityEvents?.addEventListener('click', event => {
+  const button = event.target.closest('[data-copy-knowledge-activity-index]');
+  if (!button) return;
+  copyDiagnosticEntry(knowledgeActivityEntries, button.dataset.copyKnowledgeActivityIndex, button);
+});
+
+knowledgeJobDetailsCopyButton?.addEventListener('click', async () => {
+  const message = String(knowledgeJobDetails?.textContent || '');
+  if (!message.trim()) return;
+  try {
+    await copyTextToClipboard(message);
+    showCopiedFeedback(knowledgeJobDetailsCopyButton);
+  } catch (error) {
+    knowledgeJobDetailsCopyButton.title = `Copy failed: ${error.message || error}`;
+    console.warn('Could not copy Knowledge details:', error);
+  }
+});
 
 appLogClearButton?.addEventListener('click', () => {
   appLogEntries = [];

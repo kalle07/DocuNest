@@ -633,6 +633,7 @@ async function finalizeKnowledgeImport(staged) {
 
 let nativeImportInboxPollTimer = null;
 let nativeImportInboxPolling = false;
+let nativeImportInboxFailureActive = false;
 const nativeImportInboxProcessing = new Set();
 const nativeImportInboxRetryAfter = new Map();
 
@@ -693,6 +694,9 @@ async function pollNativeImportInbox() {
   nativeImportInboxPolling = true;
   try {
     const response = await knowledgeApi('/api/knowledge/import/helper-pending');
+    // Reset the outage latch after any successful inbox response. A later
+    // failure is a new incident and may be logged once.
+    nativeImportInboxFailureActive = false;
     const pending = Array.isArray(response.imports) ? response.imports : [];
     for (const item of pending) {
       const requestId = String(item?.request_id || '');
@@ -703,12 +707,12 @@ async function pollNativeImportInbox() {
       break;
     }
   } catch (error) {
-    // The local HTTP app can start before KnowledgeService initialization finishes.
-    // Report once per polling failure streak and retry without blocking the UI.
-    if (!pollNativeImportInbox.lastWarningAt || Date.now() - pollNativeImportInbox.lastWarningAt > 30000) {
+    // Startup polling begins only after the backend status endpoint is ready.
+    // Log one warning per continuous outage instead of repeating it every poll.
+    if (!nativeImportInboxFailureActive) {
+      nativeImportInboxFailureActive = true;
       appendKnowledgeActivityLog('warning', 'FILE MANAGER',
         `Could not check the file-manager import inbox: ${error.message || error}`);
-      pollNativeImportInbox.lastWarningAt = Date.now();
     }
   } finally {
     nativeImportInboxPolling = false;
@@ -722,7 +726,9 @@ function startNativeImportInboxPolling() {
     await pollNativeImportInbox();
     nativeImportInboxPollTimer = window.setTimeout(tick, 2000);
   };
-  tick();
+  // Give KnowledgeService a short additional moment after the first successful
+  // API status response before checking its optional helper inbox.
+  nativeImportInboxPollTimer = window.setTimeout(tick, 750);
 }
 
 /**
@@ -1744,29 +1750,196 @@ document.getElementById('chat-use-reranker')?.addEventListener('change', event =
   knowledgeChatState.use_reranker = event.target.checked;
   saveKnowledgeChatSettings();
 });
-document.getElementById('chat-result-count')?.addEventListener('change', event => {
+/**
+ * Commits the two per-query Top-K values, keeping Embedder Top K >= Reranker Top K.
+ *
+ * @param {'result'|'candidate'} changed - The control that initiated the change.
+ * @returns {void} No value.
+ */
+function commitKnowledgeTopK(changed) {
   if (!knowledgeChatState) return;
-  const resultCount = Number(event.target.value) || 6;
-  const candidateCountSelect = document.getElementById('chat-candidate-count');
-  const currentCandidateCount = Number(candidateCountSelect.value) || 30;
-  if (currentCandidateCount < resultCount) {
-    const nextAllowed = [...candidateCountSelect.options]
-      .map(option => Number(option.value)).find(value => value >= resultCount);
-    candidateCountSelect.value = String(nextAllowed || resultCount);
+  const resultInput = document.getElementById('chat-result-count');
+  const candidateInput = document.getElementById('chat-candidate-count');
+  if (!resultInput || !candidateInput) return;
+
+  const parseInteger = (input, label) => {
+    const raw = String(input.value || '').trim();
+    if (!/^\d+$/.test(raw)) {
+      input.setCustomValidity(`${label} must be a whole number from 1 to 1000.`);
+      input.reportValidity();
+      return null;
+    }
+    const value = Number(raw);
+    if (!Number.isInteger(value) || value < 1 || value > 1000) {
+      input.setCustomValidity(`${label} must be a whole number from 1 to 1000.`);
+      input.reportValidity();
+      return null;
+    }
+    input.setCustomValidity('');
+    return value;
+  };
+
+  let resultCount = parseInteger(resultInput, 'Reranker Top K');
+  let candidateCount = parseInteger(candidateInput, 'Embedder Top K');
+  if (resultCount === null || candidateCount === null) return;
+
+  if (candidateCount < resultCount) {
+    // The embedder must provide at least as many candidates as the reranker
+    // is asked to retain. Preserve the user's newly entered value by raising
+    // the other field only when necessary.
+    if (changed === 'candidate') resultCount = candidateCount;
+    else candidateCount = resultCount;
   }
+
+  resultInput.value = String(resultCount);
+  candidateInput.value = String(candidateCount);
+
   knowledgeChatState.result_count = resultCount;
-  knowledgeChatState.candidate_count = Math.max(resultCount, Number(candidateCountSelect.value) || resultCount);
+  knowledgeChatState.candidate_count = candidateCount;
   saveKnowledgeChatSettings();
+}
+
+const rerankerTopKInput = document.getElementById('chat-result-count');
+const embedderTopKInput = document.getElementById('chat-candidate-count');
+rerankerTopKInput?.addEventListener('change', () => commitKnowledgeTopK('result'));
+embedderTopKInput?.addEventListener('change', () => commitKnowledgeTopK('candidate'));
+[rerankerTopKInput, embedderTopKInput].forEach(input => {
+  input?.addEventListener('input', () => {
+    input.setCustomValidity('');
+    const control = input.closest('[data-top-k-control]');
+    if (control) syncKnowledgeTopKOptions(control);
+  });
 });
-document.getElementById('chat-candidate-count')?.addEventListener('change', event => {
-  if (!knowledgeChatState) return;
-  const resultCount = Number(document.getElementById('chat-result-count').value) || 6;
-  const requestedCount = Number(event.target.value) || 30;
-  const safeCount = Math.max(resultCount, requestedCount);
-  event.target.value = String(safeCount);
-  knowledgeChatState.result_count = resultCount;
-  knowledgeChatState.candidate_count = safeCount;
-  saveKnowledgeChatSettings();
+
+/**
+ * Updates the selected styling and accessibility state for preset options.
+ *
+ * @param {HTMLElement} control - Top-K combobox wrapper.
+ * @returns {void} No value.
+ */
+function syncKnowledgeTopKOptions(control) {
+  const input = control.querySelector('input');
+  if (!input) return;
+  control.querySelectorAll('[data-top-k-option]').forEach(option => {
+    option.setAttribute('aria-selected', String(option.dataset.topKOption === input.value.trim()));
+  });
+}
+
+/**
+ * Opens or closes a Top-K preset menu and synchronizes its accessibility state.
+ *
+ * @param {HTMLElement} control - Top-K combobox wrapper.
+ * @param {boolean} open - Whether the menu should be visible.
+ * @returns {void} No value.
+ */
+function setKnowledgeTopKMenuOpen(control, open) {
+  const input = control.querySelector('input');
+  const toggle = control.querySelector('.knowledge-top-k-toggle');
+  const menu = control.querySelector('.knowledge-top-k-menu');
+  if (!input || !toggle || !menu) return;
+
+  menu.hidden = !open;
+  control.classList.toggle('is-open', open);
+  input.setAttribute('aria-expanded', String(open));
+  toggle.setAttribute('aria-expanded', String(open));
+  toggle.setAttribute('aria-label', open ? 'Hide Top K presets' : `Show ${input.getAttribute('aria-label')} presets`);
+  toggle.title = open ? 'Hide preset values' : 'Show preset values';
+  if (open) syncKnowledgeTopKOptions(control);
+}
+
+/**
+ * Closes every open Top-K menu except an optional active control.
+ *
+ * @param {HTMLElement|null} except - Control that should remain open.
+ * @returns {void} No value.
+ */
+function closeKnowledgeTopKMenus(except = null) {
+  document.querySelectorAll('[data-top-k-control].is-open').forEach(control => {
+    if (control !== except) setKnowledgeTopKMenuOpen(control, false);
+  });
+}
+
+/**
+ * Opens a preset menu and optionally moves keyboard focus to an option.
+ *
+ * @param {HTMLElement} control - Top-K combobox wrapper.
+ * @param {number} direction - Focus direction, either 1 or -1.
+ * @returns {void} No value.
+ */
+function openKnowledgeTopKMenu(control, direction = 0) {
+  closeKnowledgeTopKMenus(control);
+  setKnowledgeTopKMenuOpen(control, true);
+  if (!direction) return;
+
+  const options = [...control.querySelectorAll('[data-top-k-option]')];
+  const input = control.querySelector('input');
+  const selectedIndex = options.findIndex(option => option.dataset.topKOption === input?.value.trim());
+  const index = selectedIndex >= 0 ? selectedIndex : (direction > 0 ? 0 : options.length - 1);
+  options[index]?.focus({preventScroll: true});
+}
+
+document.querySelectorAll('[data-top-k-control]').forEach(control => {
+  const input = control.querySelector('input');
+  const toggle = control.querySelector('.knowledge-top-k-toggle');
+  const menu = control.querySelector('.knowledge-top-k-menu');
+  if (!input || !toggle || !menu) return;
+
+  toggle.addEventListener('click', () => {
+    const shouldOpen = menu.hidden;
+    if (shouldOpen) openKnowledgeTopKMenu(control);
+    else setKnowledgeTopKMenuOpen(control, false);
+  });
+
+  input.addEventListener('keydown', event => {
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      openKnowledgeTopKMenu(control, event.key === 'ArrowDown' ? 1 : -1);
+    } else if (event.key === 'Escape' && !menu.hidden) {
+      event.preventDefault();
+      setKnowledgeTopKMenuOpen(control, false);
+    }
+  });
+
+  menu.addEventListener('click', event => {
+    const option = event.target.closest('[data-top-k-option]');
+    if (!option || !menu.contains(option)) return;
+    input.value = option.dataset.topKOption;
+    input.setCustomValidity('');
+    setKnowledgeTopKMenuOpen(control, false);
+    input.focus({preventScroll: true});
+    commitKnowledgeTopK(input.id === 'chat-result-count' ? 'result' : 'candidate');
+  });
+
+  menu.addEventListener('pointerdown', event => {
+    if (event.target.closest('[data-top-k-option]')) event.preventDefault();
+  });
+
+  menu.addEventListener('keydown', event => {
+    const options = [...menu.querySelectorAll('[data-top-k-option]')];
+    const currentIndex = options.indexOf(document.activeElement);
+    let nextIndex = currentIndex;
+    if (event.key === 'ArrowDown') nextIndex = Math.min(options.length - 1, currentIndex + 1);
+    else if (event.key === 'ArrowUp') nextIndex = Math.max(0, currentIndex - 1);
+    else if (event.key === 'Home') nextIndex = 0;
+    else if (event.key === 'End') nextIndex = options.length - 1;
+    else if (event.key === 'Escape') {
+      event.preventDefault();
+      setKnowledgeTopKMenuOpen(control, false);
+      input.focus({preventScroll: true});
+      return;
+    } else {
+      return;
+    }
+    event.preventDefault();
+    options[nextIndex]?.focus({preventScroll: true});
+  });
+
+  syncKnowledgeTopKOptions(control);
+});
+
+document.addEventListener('pointerdown', event => {
+  if (event.target.closest?.('[data-top-k-control]')) return;
+  closeKnowledgeTopKMenus();
 });
 document.getElementById('rename-knowledge-library')?.addEventListener('click', () => renameKnowledgeLibrary().catch(error => { knowledgeJobStatus.textContent = error.message; }));
 document.getElementById('delete-knowledge-library')?.addEventListener('click', () => deleteKnowledgeLibrary().catch(error => { knowledgeJobStatus.textContent = error.message; }));

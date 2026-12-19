@@ -212,7 +212,6 @@ function populateModelSetup(modelInfo, {showPanel = true} = {}) {
   document.getElementById('setting-type-v').value = defaults.type_v || 'q8_0';
   document.getElementById('setting-kv-unified').checked = defaults.kv_unified !== false;
   document.getElementById('setting-offload-kqv').checked = defaults.offload_kqv !== false;
-  document.getElementById('setting-flash-attn').checked = defaults.flash_attn !== false;
 
   const moeNote = document.getElementById('moe-detection-note');
   if (modelInfo.is_moe) {
@@ -302,7 +301,6 @@ function applyRuntimeSettingsToPanel(settings) {
   document.getElementById('setting-type-v').value = settings.type_v || 'q8_0';
   document.getElementById('setting-kv-unified').checked = settings.kv_unified !== false;
   document.getElementById('setting-offload-kqv').checked = settings.offload_kqv !== false;
-  document.getElementById('setting-flash-attn').checked = settings.flash_attn !== false;
   cpuMoeToggle.checked = Boolean(settings.cpu_moe);
   document.getElementById('setting-n-cpu-moe').value = settings.n_cpu_moe ?? 0;
   document.getElementById('setting-moe-cache-size').value = settings.moe_cache_size_gib ?? 0;
@@ -450,7 +448,6 @@ function applyRecommendedSettings() {
   document.getElementById('setting-type-v').value = recommendation.type_v || 'q8_0';
   document.getElementById('setting-kv-unified').checked = recommendation.kv_unified !== false;
   document.getElementById('setting-offload-kqv').checked = recommendation.offload_kqv !== false;
-  document.getElementById('setting-flash-attn').checked = recommendation.flash_attn !== false;
   cpuMoeToggle.checked = Boolean(recommendation.cpu_moe && selectedModelInfo?.is_moe);
   document.getElementById('setting-n-cpu-moe').value = recommendation.n_cpu_moe ?? 0;
   document.getElementById('setting-moe-cache-size').value = recommendation.moe_cache_size_gib ?? 0;
@@ -507,7 +504,6 @@ function collectModelSettings() {
     type_v: document.getElementById('setting-type-v').value,
     kv_unified: document.getElementById('setting-kv-unified').checked,
     offload_kqv: document.getElementById('setting-offload-kqv').checked,
-    flash_attn: document.getElementById('setting-flash-attn').checked,
     cpu_moe: cpuMoe,
     n_cpu_moe: isMoeModel ? readNumber('setting-n-cpu-moe', 'N_CPU_MOE', {integer: true, min: 0, max: selectedModelInfo?.moe_layer_count || selectedModelInfo?.block_count || 4096}) : 0,
     moe_cache_size_gib: isMoeModel ? readNumber('setting-moe-cache-size', 'MoE cache size', {min: 0, max: 128}) : 0,
@@ -797,7 +793,6 @@ function applyEffectiveModelSettings(settings) {
   });
   if (settings.kv_unified !== undefined) document.getElementById('setting-kv-unified').checked = Boolean(settings.kv_unified);
   if (settings.offload_kqv !== undefined) document.getElementById('setting-offload-kqv').checked = Boolean(settings.offload_kqv);
-  if (settings.flash_attn !== undefined) document.getElementById('setting-flash-attn').checked = Boolean(settings.flash_attn);
   if (settings.cpu_moe !== undefined) cpuMoeToggle.checked = Boolean(settings.cpu_moe);
   if (settings.enable_speculative_mtp !== undefined) mtpToggle.checked = Boolean(settings.enable_speculative_mtp);
   syncMoeSettings();
@@ -990,6 +985,7 @@ async function restoreHistory({clear = false} = {}) {
 
   const history = await historyResponse.json();
   if (clear) {
+    resetChatScrollFollow();
     messagesElement.replaceChildren();
     welcomeElement.hidden = false;
   }
@@ -998,7 +994,8 @@ async function restoreHistory({clear = false} = {}) {
     welcomeElement.hidden = true;
     for (const item of history.messages) {
       const message = addMessage(item.role, item.content, item.index, {
-        sources: item.sources || [], sourceInfo: item.source_info || null, stats: item.stats || null
+        sources: item.sources || [], sourceInfo: item.source_info || null,
+        stats: item.stats || null, thinking: item.thinking || ''
       });
       updateMessage(message, true);
     }

@@ -16,7 +16,7 @@
  * @param {Object} [options] - Optional configuration values.
  * @returns {*} Result of the operation.
  */
-function addMessage(role, initialText = '', index = null, {pending = false, sources = [], sourceInfo = null, stats = null} = {}) {
+function addMessage(role, initialText = '', index = null, {pending = false, sources = [], sourceInfo = null, stats = null, thinking = ''} = {}) {
   welcomeElement.hidden = true;
   const row = document.createElement('article');
   row.className = `message-row ${role}`;
@@ -31,6 +31,21 @@ function addMessage(role, initialText = '', index = null, {pending = false, sour
 
   const body = document.createElement('div');
   body.className = 'message-body';
+
+  let thinkingElement = null;
+  let thinkingContent = null;
+  if (role === 'assistant') {
+    thinkingElement = document.createElement('details');
+    thinkingElement.className = 'message-thinking';
+    thinkingElement.hidden = true;
+    const summary = document.createElement('summary');
+    summary.textContent = 'Thinking…';
+    summary.setAttribute('aria-label', 'Expand or collapse model thinking');
+    thinkingContent = document.createElement('div');
+    thinkingContent.className = 'message-thinking-content';
+    thinkingElement.append(summary, thinkingContent);
+    body.appendChild(thinkingElement);
+  }
 
   const content = document.createElement('div');
   content.className = 'message-content';
@@ -90,14 +105,53 @@ function addMessage(role, initialText = '', index = null, {pending = false, sour
   messagesElement.appendChild(row);
 
   const message = {
-    row, body, content, statsElement, text: initialText, role,
+    row, body, content, statsElement, thinkingElement, thinkingContent,
+    text: initialText, thinkingText: String(thinking || ''), role,
     index: Number(row.dataset.messageIndex), pending, sources: sources || [], sourceInfo, stats: null
   };
   row._message = message;
   if (role === 'assistant' && stats) setMessageStats(message, stats);
+  if (role === 'assistant' && message.thinkingText) {
+    updateMessageThinking(message, message.thinkingText, true);
+  }
   updateMessage(message, false);
   scrollToBottom();
   return message;
+}
+
+/**
+ * Displays or updates the separate, collapsible model-thinking section.
+ *
+ * @param {Object} message - Assistant message record being processed.
+ * @param {string} text - Full reasoning text received so far.
+ * @param {boolean} finished - Whether reasoning generation has finished.
+ * @returns {void}
+ */
+function updateMessageThinking(message, text, finished = false) {
+  if (!message?.thinkingElement || !message.thinkingContent) return;
+  message.thinkingText = String(text || '');
+  if (!message.thinkingText.trim()) {
+    if (finished) message.thinkingElement.hidden = true;
+    return;
+  }
+
+  message.thinkingElement.hidden = false;
+  message.thinkingElement.classList.toggle('is-pending', !finished);
+  if (!window.marked || !window.DOMPurify) {
+    message.thinkingContent.textContent = message.thinkingText;
+  } else {
+    message.thinkingContent.innerHTML = markdownWithMath(message.thinkingText);
+    highlightCode(message.thinkingContent);
+    if (finished) typesetMath(message.thinkingContent);
+  }
+  scrollToBottom();
+}
+
+/** Shows the compact Thinking… bubble while waiting for reasoning tokens. */
+function showMessageThinkingPlaceholder(message, enabled) {
+  if (!message?.thinkingElement) return;
+  message.thinkingElement.hidden = !enabled;
+  message.thinkingElement.classList.toggle('is-pending', Boolean(enabled));
 }
 
 /**
@@ -139,6 +193,7 @@ function setMessageStats(message, stats) {
 function updateMessage(message, finished) {
   if (!window.marked || !window.DOMPurify) {
     message.content.textContent = message.text;
+    scrollToBottom();
     return;
   }
   message.content.innerHTML = markdownWithMath(message.text);
@@ -265,7 +320,19 @@ function sourceTextForClipboard(source, index) {
     ? `Reranker rank: #${Number(source.rerank_rank)}` : '';
   const score = showPerQueryDetails ? '' : existingScore;
   const passage = source.text || source.snippet_text || '';
-  return [`Source ${index + 1}`, `File: ${filename}`, page, chunkSize, rerankerStatus,
+  const contextGroupRank = Number.isInteger(Number(source.context_group_rank))
+    && Number(source.context_group_rank) > 0
+    ? `Final passage group: #${Number(source.context_group_rank)}` : '';
+  const contextGroupScore = source.context_group_score !== null && source.context_group_score !== undefined
+    && Number.isFinite(Number(source.context_group_score))
+    ? `Group priority score: ${Number(source.context_group_score).toFixed(3)}` : '';
+  const mergedWith = Array.isArray(source.merged_with) && source.merged_with.length
+    ? `Merged with: ${source.merged_with.map(item => {
+      const peer = Number(item?.source_index);
+      return Number.isInteger(peer) && peer > 0 ? `Source ${peer}` : '';
+    }).filter(Boolean).join(', ')}` : '';
+  return [`Source ${index + 1}`, `File: ${filename}`, page, chunkSize,
+    contextGroupRank, contextGroupScore, mergedWith, rerankerStatus,
     ...perQueryLines, embeddingRank, rerankerRank, score, '', passage]
     .filter((line, lineIndex, lines) => line !== '' || (lineIndex > 0 && lines[lineIndex - 1] !== ''))
     .join('\n');
@@ -442,10 +509,17 @@ function showMessageSources(message) {
         ? `Vector distance ${Number(source.distance).toFixed(3)}` : '');
     const primaryQueryLabel = queryDetails.length === 1 && Number(queryDetails[0].query_count) > 1
       ? `Q${queryDetails[0].query_index}/${queryDetails[0].query_count}` : '';
+    const contextGroupRank = Number.isInteger(Number(source.context_group_rank))
+      && Number(source.context_group_rank) > 0
+      ? `Final group #${Number(source.context_group_rank)}` : '';
+    const contextGroupScore = source.context_group_score !== null && source.context_group_score !== undefined
+      && Number.isFinite(Number(source.context_group_score))
+      ? `Group score ${Number(source.context_group_score).toFixed(3)}` : '';
     meta.textContent = showPerQueryDetails
-      ? [page, chunkSize, queryDetails.length > 1 ? `${queryDetails.length} query matches` : primaryQueryLabel].filter(Boolean).join(' · ')
-      : [page, chunkSize, embeddingRank, rerankerRank, score].filter(Boolean).join(' · ');
-    if (queryRankDetails) meta.title = queryRankDetails;
+      ? [page, chunkSize, contextGroupRank, queryDetails.length > 1 ? `${queryDetails.length} query matches` : primaryQueryLabel].filter(Boolean).join(' · ')
+      : [page, chunkSize, contextGroupRank, embeddingRank, rerankerRank, score].filter(Boolean).join(' · ');
+    const metaTitle = [queryRankDetails, contextGroupScore].filter(Boolean).join('\n');
+    if (metaTitle) meta.title = metaTitle;
     const copyButton = document.createElement('button');
     copyButton.type = 'button';
     copyButton.className = 'source-copy-button';

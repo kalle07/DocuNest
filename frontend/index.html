@@ -9,7 +9,7 @@
   <link rel="icon" type="image/x-icon" href="/static/icons/docunest.ico?v=1">
   <link rel="icon" type="image/png" sizes="48x48" href="/static/icons/docunest-48.png?v=1">
   <link rel="apple-touch-icon" href="/static/icons/docunest-128.png?v=1">
-  <link rel="stylesheet" href="/static/style.css?v=61">
+  <link rel="stylesheet" href="/static/style.css?v=67">
 
   <script>
     window.MathJax = {
@@ -33,17 +33,17 @@
   <!-- Ordered classic-script feature modules share the legacy app scope; bootstrap loads last. -->
   <script defer src="/static/js/app-operations.js?v=3"></script>
   <script defer src="/static/js/app-knowledge-library-sync.js?v=1"></script>
-  <script defer src="/static/js/app-state.js?v=6"></script>
-  <script defer src="/static/js/app-markdown.js?v=1"></script>
-  <script defer src="/static/js/app-messages.js?v=1"></script>
+  <script defer src="/static/js/app-state.js?v=8"></script>
+  <script defer src="/static/js/app-markdown.js?v=3"></script>
+  <script defer src="/static/js/app-messages.js?v=5"></script>
   <script defer src="/static/js/app-library.js?v=2"></script>
-  <script defer src="/static/js/app-chat.js?v=3"></script>
-  <script defer src="/static/js/app-knowledge-tree.js?v=9"></script>
-  <script defer src="/static/js/app-knowledge-ingestion.js?v=9"></script>
+  <script defer src="/static/js/app-chat.js?v=4"></script>
+  <script defer src="/static/js/app-knowledge-tree.js?v=12"></script>
+  <script defer src="/static/js/app-knowledge-ingestion.js?v=14"></script>
   <script defer src="/static/js/app-knowledge-registry.js?v=3"></script>
   <script defer src="/static/js/app-knowledge-events.js?v=3"></script>
-  <script defer src="/static/js/app-model.js?v=2"></script>
-  <script defer src="/static/js/app-bootstrap.js?v=2"></script>
+  <script defer src="/static/js/app-model.js?v=4"></script>
+  <script defer src="/static/js/app-bootstrap.js?v=3"></script>
 </head>
 <body>
   <div id="app-toast" class="app-toast" role="status" aria-live="polite" hidden></div>
@@ -112,8 +112,41 @@
               <div id="knowledge-embedder-details" class="knowledge-embedder-details" aria-live="polite">No embedder registered.</div>
               <div id="knowledge-embedder-status" class="setting-note knowledge-model-status">Not loaded</div>
               <div class="knowledge-embedder-options" role="group" aria-label="Embedding retrieval settings">
-                <label class="setting-field" title="Maximum snippets retained independently for each search query. Three generated questions can return up to 3 × this number before deduplication.">Final Snippets per query<select id="chat-result-count"><option value="3">3</option><option value="5">5</option><option value="6" selected>6</option><option value="8">8</option><option value="10">10</option></select></label>
-                <label class="setting-field" title="Maximum vector-search candidates reranked independently for each search query.">Max Rated Snippets per query<select id="chat-candidate-count"><option value="3">3</option><option value="5">5</option><option value="6">6</option><option value="8">8</option><option value="10">10</option><option value="15">15</option><option value="20">20</option><option value="30" selected>30</option><option value="40">40</option><option value="50">50</option><option value="75">75</option><option value="100">100</option></select></label>
+                <div class="setting-field" title="Maximum final context groups selected per search query after reranking and same-document overlap consolidation. Choose 1, 3, 5, 10, or 30, or enter any whole number from 1 to 1000.">
+                  <label for="chat-result-count">Final passages / Reranker Top K</label>
+                  <div class="knowledge-top-k-control" data-top-k-control>
+                    <div class="knowledge-top-k-combobox">
+                      <input id="chat-result-count" type="text" inputmode="numeric" pattern="[0-9]{1,4}" maxlength="4" value="10" autocomplete="off" spellcheck="false" required aria-label="Final passages or reranker Top K" role="combobox" aria-autocomplete="list" aria-haspopup="listbox" aria-expanded="false" aria-controls="reranker-top-k-menu">
+                      <button class="knowledge-top-k-toggle" type="button" aria-label="Show reranker Top K presets" aria-haspopup="listbox" aria-expanded="false" aria-controls="reranker-top-k-menu" title="Show preset values">
+                        <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="m4 6 4 4 4-4" /></svg>
+                      </button>
+                    </div>
+                    <div id="reranker-top-k-menu" class="knowledge-top-k-menu" role="listbox" aria-label="Reranker Top K presets" hidden>
+                      <button type="button" class="knowledge-top-k-option" role="option" data-top-k-option="1">1</button>
+                      <button type="button" class="knowledge-top-k-option" role="option" data-top-k-option="3">3</button>
+                      <button type="button" class="knowledge-top-k-option" role="option" data-top-k-option="5">5</button>
+                      <button type="button" class="knowledge-top-k-option" role="option" data-top-k-option="10">10</button>
+                      <button type="button" class="knowledge-top-k-option" role="option" data-top-k-option="30">30</button>
+                    </div>
+                  </div>
+                </div>
+                <div class="setting-field" title="Maximum vector-search candidates retrieved and independently reranked for each search query. Choose 1, 10, 30, or 100, or enter any whole number from 1 to 1000. This value must be at least the final passage count.">
+                  <label for="chat-candidate-count">Embedder Top K candidates</label>
+                  <div class="knowledge-top-k-control" data-top-k-control>
+                    <div class="knowledge-top-k-combobox">
+                      <input id="chat-candidate-count" type="text" inputmode="numeric" pattern="[0-9]{1,4}" maxlength="4" value="30" autocomplete="off" spellcheck="false" required aria-label="Embedder Top K candidates" role="combobox" aria-autocomplete="list" aria-haspopup="listbox" aria-expanded="false" aria-controls="embedder-top-k-menu">
+                      <button class="knowledge-top-k-toggle" type="button" aria-label="Show embedder Top K presets" aria-haspopup="listbox" aria-expanded="false" aria-controls="embedder-top-k-menu" title="Show preset values">
+                        <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="m4 6 4 4 4-4" /></svg>
+                      </button>
+                    </div>
+                    <div id="embedder-top-k-menu" class="knowledge-top-k-menu" role="listbox" aria-label="Embedder Top K presets" hidden>
+                      <button type="button" class="knowledge-top-k-option" role="option" data-top-k-option="1">1</button>
+                      <button type="button" class="knowledge-top-k-option" role="option" data-top-k-option="10">10</button>
+                      <button type="button" class="knowledge-top-k-option" role="option" data-top-k-option="30">30</button>
+                      <button type="button" class="knowledge-top-k-option" role="option" data-top-k-option="100">100</button>
+                    </div>
+                  </div>
+                </div>
               </div>
             </div>
             <div class="knowledge-card knowledge-model-card">
@@ -236,7 +269,11 @@
             <p class="setting-note knowledge-activity-note">Warnings and errors only. Routine progress and successful operations remain in the status/progress area above.</p>
             <div id="knowledge-job-status" class="knowledge-log-status" role="status" aria-live="polite"></div>
             <div id="knowledge-log-viewport" class="knowledge-log-viewport" tabindex="0" aria-label="Knowledge activity log">
-              <div id="knowledge-job-details" class="knowledge-job-details" aria-live="polite"></div>
+              <div class="knowledge-job-details-row">
+                <div id="knowledge-job-details" class="knowledge-job-details" aria-live="polite"></div>
+                <button id="knowledge-job-details-copy" class="diagnostic-copy-button" type="button"
+                  title="Copy complete Knowledge details" aria-label="Copy complete Knowledge details" hidden>Copy details</button>
+              </div>
               <div id="knowledge-activity-events" class="knowledge-activity-events" role="log" aria-label="Knowledge pipeline events" aria-live="off"></div>
             </div>
           </div>
@@ -364,7 +401,7 @@
         <div>
           <div class="settings-eyebrow">KNOWLEDGE SEARCH</div>
           <h2>Review search questions</h2>
-          <p>Each question is embedded and searched in order, then its candidates are reranked separately. The ranked results are merged and deduplicated; only the final Top-K passages are sent to the chat model.</p>
+          <p>Each question retrieves its Embedder Top K candidates. Every original chunk is reranked independently first. Overlapping chunks from the same document are then grouped using the strongest individual reranker score; the final Top K groups are sent to the chat model.</p>
         </div>
       </header>
       <label class="query-review-request-wrap" for="query-review-request">
@@ -429,8 +466,9 @@
       </aside>
 
       <div class="chat-column">
-        <main id="chat" class="chat-area" aria-live="polite">
-          <section id="welcome" class="welcome-card">
+        <div class="chat-viewport-wrap">
+          <main id="chat" class="chat-area" aria-live="polite">
+            <section id="welcome" class="welcome-card">
             <div class="welcome-icon">✳</div>
             <h1>What would you like to explore?</h1>
             <p>Responses support Markdown, code highlighting, tables and fully typeset LaTeX mathematics.</p>
@@ -439,9 +477,16 @@
               <button class="suggestion" type="button" data-prompt="Show me a Python example with a code block and explain it.">Write and explain code</button>
               <button class="suggestion" type="button" data-prompt="Compare three approaches in a Markdown table.">Create a comparison table</button>
             </div>
-          </section>
-          <div id="messages" class="messages"></div>
-        </main>
+            </section>
+            <div id="messages" class="messages"></div>
+          </main>
+          <button id="chat-scroll-bottom" class="chat-scroll-bottom" type="button"
+            aria-label="Scroll to the latest chat message" title="Scroll to latest" aria-controls="chat">
+            <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+              <path d="M12 4v15M5 12l7 7 7-7" />
+            </svg>
+          </button>
+        </div>
 
         <footer class="composer-wrap">
           <form id="chat-form" class="composer">
@@ -616,7 +661,6 @@
           </div>
           <label class="setting-check"><input id="setting-kv-unified" type="checkbox" checked><span>Unified KV cache</span></label>
           <label class="setting-check"><input id="setting-offload-kqv" type="checkbox" checked><span>Offload KQV</span></label>
-          <label class="setting-check"><input id="setting-flash-attn" type="checkbox" checked><span>Flash attention</span></label>
         </section>
 
         <section class="settings-group">

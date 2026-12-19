@@ -14,6 +14,7 @@
  * @throws {Error} If the operation cannot complete.
  */
 async function initialize() {
+  let nativeInboxPollingStarted = false;
   // Restore the browser's conversation independently of model availability.
   // Server-side session messages survive model unload/reload operations.
   setModelStatus('unloaded');
@@ -31,6 +32,13 @@ async function initialize() {
       }
 
       const status = await response.json();
+      // Do not poll the native file-manager inbox until the backend has
+      // answered its first status request successfully. This avoids recording
+      // the normal server-start connection gap as a Knowledge warning.
+      if (!nativeInboxPollingStarted) {
+        startNativeImportInboxPolling();
+        nativeInboxPollingStarted = true;
+      }
       await syncSystemPromptFromLoadedModel(status);
       const loadStatus = status.load_status || (status.loaded ? 'ready' : 'loading');
       modelContextSize = Number(status.context_size) || 0;
@@ -269,6 +277,6 @@ if (systemPromptInput) {
 }
 resetSystemPromptButton?.addEventListener('click', resetSystemPromptToTemplate);
 
-// Consume paths submitted by the optional local Explorer/Nautilus/Dolphin helper.
-startNativeImportInboxPolling();
+// Native file-manager inbox polling starts after initialize() receives the
+// first successful backend status response.
 initialize();

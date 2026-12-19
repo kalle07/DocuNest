@@ -377,11 +377,15 @@ async function consumeGenerationStream(
             showAppToast('Embedder needs to load for this retrieval context.', 7000, 'model-switch');
           }
           setMessageSources(assistantMessage, event.sources || [], event.source_info || event.knowledge || null);
+          showMessageThinkingPlaceholder(assistantMessage, Boolean(event.thinking_enabled));
           knowledgeStatusText = formatKnowledgeRetrievalStatus(event.knowledge);
           lastKnowledgeRetrievalStatus = knowledgeStatusText;
           runtimeElement.textContent = knowledgeStatusText
             ? `${knowledgeStatusText} Generating…`
             : 'Generating…';
+        } else if (event.type === 'thinking') {
+          assistantMessage.thinkingText += event.text;
+          updateMessageThinking(assistantMessage, assistantMessage.thinkingText, false);
         } else if (event.type === 'delta') {
           responseText += event.text;
           assistantMessage.text = responseText;
@@ -390,10 +394,11 @@ async function consumeGenerationStream(
           terminalEventReceived = true;
           assistantMessage.text = responseText;
           setMessagePending(assistantMessage, false);
-          if (event.type === 'stopped' && !responseText) {
+          if (event.type === 'stopped' && !responseText && !assistantMessage.thinkingText) {
             assistantMessage.row.remove();
             reindexMessages();
           } else {
+            updateMessageThinking(assistantMessage, assistantMessage.thinkingText, true);
             updateMessage(assistantMessage, true);
           }
           const messageStats = {

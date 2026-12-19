@@ -313,12 +313,45 @@ async function typesetMath(container) {
   }
 }
 
+let chatFollowOutput = true;
+const CHAT_BOTTOM_THRESHOLD_PX = 64;
+
+chatElement.addEventListener('scroll', () => {
+  const distanceFromBottom = (
+    chatElement.scrollHeight - chatElement.clientHeight - chatElement.scrollTop
+  );
+  chatFollowOutput = distanceFromBottom <= CHAT_BOTTOM_THRESHOLD_PX;
+});
+
+// Track asynchronous layout changes (for example MathJax typesetting or an
+// expanded Thinking section) so follow mode still reaches the true end.
+if (typeof ResizeObserver === 'function') {
+  const chatContentResizeObserver = new ResizeObserver(() => scrollToBottom());
+  chatContentResizeObserver.observe(messagesElement);
+}
+
+chatScrollBottomButton?.addEventListener('click', () => scrollToBottom(true));
+
 /**
- * Scrolls the chat viewport to the newest message.
+ * Scrolls to the newest message when follow mode is active, or unconditionally
+ * when explicitly requested by the persistent jump-to-bottom button.
  *
+ * @param {boolean} force - Whether to override the user's current scroll position.
  * @returns {void} No value.
  */
-function scrollToBottom() {
-  chatElement.scrollTop = chatElement.scrollHeight;
+function scrollToBottom(force = false) {
+  if (!force && !chatFollowOutput) return;
+  if (force) chatFollowOutput = true;
+  // An immediate jump keeps follow mode active without scroll-animation events
+  // temporarily marking it as inactive while the button moves to the bottom.
+  chatElement.scrollTo({
+    top: chatElement.scrollHeight,
+    behavior: 'auto',
+  });
+}
+
+/** Re-enable automatic following when a different conversation is restored. */
+function resetChatScrollFollow() {
+  chatFollowOutput = true;
 }
 

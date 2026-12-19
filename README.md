@@ -151,7 +151,7 @@ The initial chunk settings are **Chunk size (characters): 1500** and **Overlap (
 
 Click **PARSE AND EMBED** and let the job finish. Do not close Docunest while the job is running. When processing is complete, the documents should appear in the library contents with their chunk counts.
 
-## 9. Enable Knowledge in Chat
+## 9. Enable Knowledge in Chat (ON/OFF)
 
 Return to the Chat screen using the close button in the Knowledge window.
 

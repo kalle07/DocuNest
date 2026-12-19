@@ -126,7 +126,7 @@ In **Library Management**:
 
 A library belongs to an embedding-model registration. When you use a different embedding model, select the library associated with that model rather than mixing embeddings from different models in one library.
 
-## 7. Add PDF or TXT documents (simple open pdf and press "PARSE AND EMBED")
+## 7. Add PDF or TXT documents -> Knowledge (simple open pdf and press "PARSE AND EMBED")
 
 In the **Selected files** section:
 

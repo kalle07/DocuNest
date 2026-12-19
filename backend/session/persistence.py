@@ -155,6 +155,9 @@ class SessionPersistenceMixin:
                                 if item.get("knowledge_search_performed") is True:
                                     restored["knowledge_search_performed"] = True
                             if item.get("role") == "assistant":
+                                thinking = item.get("thinking")
+                                if isinstance(thinking, str) and thinking:
+                                    restored["thinking"] = thinking
                                 sources = item.get("sources")
                                 if isinstance(sources, list):
                                     restored["sources"] = [

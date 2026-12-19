@@ -14,7 +14,7 @@ from .api_models.session import MessageMutationRequest
 from .chat.tokenization import (
     build_reasoning_options, count_chat_prompt_tokens, count_tokens, fit_generation_tokens,
 )
-from .chat.formatting import iter_chat_stream
+from .chat.formatting import iter_chat_stream, iter_chat_stream_events
 from .config import (
     MAX_TOKENS, STREAM_SEND_EVERY_N_CHUNKS, TEMPERATURE, TOP_K, TOP_P,
     MIN_P, REPEAT_PENALTY, FREQUENCY_PENALTY, PRESENCE_PENALTY,
@@ -313,7 +313,7 @@ def _create_generation_response(
                 selected["turn_id"] = uuid.uuid4().hex
                 for key in ("retrieved_passages", "chat_context_passages", "retrieval_id",
                             "knowledge_search_performed", "sources", "source_info",
-                            "retrieval_turn_id", "source_context_reused", "stats"):
+                            "retrieval_turn_id", "source_context_reused", "stats", "thinking"):
                     selected.pop(key, None)
                 del session.messages[storage_index + 1:]
                 session.invalidate_context_usage()
@@ -493,13 +493,19 @@ def _create_generation_response(
 
     def event_stream() -> Iterator[str]:
         generated_parts: list[str] = []
+        thinking_parts: list[str] = []
+        all_generated_parts: list[str] = []
         usage: dict[str, Any] = {}
         pending_parts: list[str] = []
+        pending_kind: str | None = None
         chunk_count = 0
         persisted = False
         stream_outcome = "completed"
         stream_message = ""
-        stream_iterator = iter_chat_stream(response)
+        stream_iterator = iter_chat_stream_events(
+            response,
+            thinking_enabled=thinking_enabled,
+        )
 
         def persist_partial_or_complete(*, cancelled: bool) -> dict[str, Any]:
             nonlocal persisted
@@ -509,7 +515,7 @@ def _create_generation_response(
             generated_tokens = (
                 int(generated_tokens_native)
                 if isinstance(generated_tokens_native, int) and generated_tokens_native >= 0
-                else count_tokens(model, generated_text, add_bos=False)
+                else count_tokens(model, "".join(all_generated_parts), add_bos=False)
             )
 
             prompt_tokens_native = usage.get("prompt_tokens")
@@ -536,7 +542,7 @@ def _create_generation_response(
             )
 
             with session.lock:
-                if not cancelled or generated_text:
+                if not cancelled or generated_text or thinking_parts:
                     assistant_record: dict[str, Any] = {
                         "role": "assistant",
                         "content": generated_text,
@@ -550,6 +556,11 @@ def _create_generation_response(
                             "generation_seconds": round(generation_seconds, 3),
                         },
                     }
+                    thinking_text = "".join(thinking_parts)
+                    if thinking_text:
+                        # Keep model reasoning as display metadata. It is never
+                        # included by _build_generation_messages in future prompts.
+                        assistant_record["thinking"] = thinking_text
                     if knowledge_search_performed:
                         assistant_record["knowledge_search_performed"] = True
                         if retrieval_info.get("sources"):
@@ -598,25 +609,53 @@ def _create_generation_response(
                 "embedder_load_required": bool(retrieval_info.get("embedder_load_required")),
             })
 
-            for delta, usage_update in stream_iterator:
+            for part_kind, delta, usage_update in stream_iterator:
                 if usage_update:
                     usage.update(usage_update)
                 if delta:
-                    generated_parts.append(delta)
+                    all_generated_parts.append(delta)
+                    if part_kind == "thinking" and not thinking_enabled:
+                        # Thinking can still appear in a model's raw output even
+                        # when the session toggle is OFF. Keep it out of both the
+                        # browser and saved history, while excluding it from the
+                        # final answer as the stream parser already does.
+                        continue
+
+                    if pending_kind is not None and pending_kind != part_kind:
+                        yield _sse({
+                            "type": "thinking" if pending_kind == "thinking" else "delta",
+                            "text": "".join(pending_parts),
+                        })
+                        pending_parts.clear()
+                        chunk_count = 0
+
+                    pending_kind = part_kind
                     pending_parts.append(delta)
+                    if part_kind == "thinking":
+                        thinking_parts.append(delta)
+                    else:
+                        generated_parts.append(delta)
                     chunk_count += 1
 
                     if chunk_count >= STREAM_SEND_EVERY_N_CHUNKS:
-                        yield _sse({"type": "delta", "text": "".join(pending_parts)})
+                        yield _sse({
+                            "type": "thinking" if pending_kind == "thinking" else "delta",
+                            "text": "".join(pending_parts),
+                        })
                         pending_parts.clear()
+                        pending_kind = None
                         chunk_count = 0
 
                 if cancel_event.is_set():
                     break
 
             if pending_parts:
-                yield _sse({"type": "delta", "text": "".join(pending_parts)})
+                yield _sse({
+                    "type": "thinking" if pending_kind == "thinking" else "delta",
+                    "text": "".join(pending_parts),
+                })
                 pending_parts.clear()
+                pending_kind = None
 
             cancelled = cancel_event.is_set()
             metrics = persist_partial_or_complete(cancelled=cancelled)
@@ -627,7 +666,7 @@ def _create_generation_response(
         except GeneratorExit:
             # A disconnected browser should not leave native inference running.
             cancel_event.set()
-            if not persisted and generated_parts:
+            if not persisted and (generated_parts or thinking_parts):
                 try:
                     persist_partial_or_complete(cancelled=True)
                 except Exception:
@@ -639,8 +678,12 @@ def _create_generation_response(
         except Exception as exc:
             if cancel_event.is_set():
                 if pending_parts:
-                    yield _sse({"type": "delta", "text": "".join(pending_parts)})
+                    yield _sse({
+                        "type": "thinking" if pending_kind == "thinking" else "delta",
+                        "text": "".join(pending_parts),
+                    })
                     pending_parts.clear()
+                    pending_kind = None
                 metrics = persist_partial_or_complete(cancelled=True)
                 yield _sse({"type": "stopped", **metrics})
             else:

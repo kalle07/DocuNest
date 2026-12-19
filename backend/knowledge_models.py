@@ -12,7 +12,7 @@ from typing import Any, Callable
 from .gpu_lifecycle import GPU_LIFECYCLE_LOCK
 from .knowledge_common import (
     DEFAULT_CHUNK_SIZE, DEFAULT_EMBEDDER_NAME, DEFAULT_OVERLAP,
-    DEFAULT_RERANKER_NAME, _normalise_vector,
+    DEFAULT_RERANKER_CONTEXT, DEFAULT_RERANKER_NAME, _normalise_vector,
 )
 from .embedder_registry import (
     DEFAULT_EMBEDDING_CONFIG, knowledge_model_display_name, normalize_embedding_config,
@@ -20,6 +20,10 @@ from .embedder_registry import (
 from .operations import OperationCancelledError
 from .model_paths import KNOWLEDGE_MODELS_DIR, find_model_file
 from .model_file_hashes import get_model_file_sha256
+from .model_load_profiles import (
+    build_embedder_load_options,
+    build_reranker_load_options,
+)
 
 
 class EmbedderNativeLoadError(RuntimeError):
@@ -108,7 +112,7 @@ class KnowledgeModelMixin:
             pooling = getattr(llama_cpp, "LLAMA_POOLING_TYPE_RANK", None)
             if pooling is None:
                 raise RuntimeError("This llama-cpp-python build does not expose LLAMA_POOLING_TYPE_RANK.")
-            kwargs = {"pooling_type": pooling, "n_ctx": 2048}
+            kwargs = {"pooling_type": pooling, "n_ctx": DEFAULT_RERANKER_CONTEXT}
         else:
             config = normalize_embedding_config(embedding_config)
             pooling_names = {
@@ -125,13 +129,17 @@ class KnowledgeModelMixin:
         config = normalize_embedding_config(embedding_config) if not reranker else None
         # Keep runtime placement independent from vector identity. Embedding
         # batch/pooling settings come from the registered configuration.
+        load_options = (
+            build_reranker_load_options(llama_cpp)
+            if reranker else build_embedder_load_options(llama_cpp)
+        )
         kwargs.update({
             "model_path": str(model_path), "n_gpu_layers": int(n_gpu_layers),
             "n_batch": config["embedding_batch_size"] if config else 2048,
             "n_ubatch": config["embedding_micro_batch_size"] if config else 2048,
             "n_threads": max(1, os.cpu_count() or 8),
-            "use_mmap": True, "use_mlock": False,
-            "flash_attn": False, "verbose": False, "embeddings": True,
+            **load_options,
+            "verbose": False, "embeddings": True,
         })
         # Match the original add-on ingestion loader exactly: it used n_ctx=4096
         # and did not pass n_ctx_seq or n_tokens to LlamaEmbedding.

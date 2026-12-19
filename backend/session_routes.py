@@ -254,6 +254,7 @@ def history(request: Request, session_id: str = "default") -> dict[str, Any]:
                 "index": visible_index,
                 "role": message["role"],
                 "content": message.get("content", ""),
+                "thinking": message.get("thinking", "") if message["role"] == "assistant" else "",
                 "sources": message.get("sources", []) if message["role"] == "assistant" else [],
                 "source_info": message.get("source_info") if message["role"] == "assistant" else None,
                 "retrieval_id": message.get("retrieval_id") if message["role"] == "assistant" else None,
@@ -289,6 +290,10 @@ def edit_message(request: Request, body: MessageMutationRequest) -> dict[str, An
                 target.pop("knowledge_search_performed", None)
                 _clear_turn_retrieval_metadata(session.messages, turn_id)
             target["content"] = body.content
+            if target.get("role") == "assistant":
+                # Editing the final answer invalidates the reasoning text that
+                # was generated for the original answer.
+                target.pop("thinking", None)
             session.invalidate_context_usage()
         session_store.save_session(body.session_id)
         return {

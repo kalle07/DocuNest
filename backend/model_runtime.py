@@ -12,7 +12,8 @@ from fastapi import FastAPI, HTTPException
 from .chat.templates import (
     extract_system_prompt_from_template, validate_embedded_chat_template,
 )
-from .config import LAZY_MODE, LOAD_MODE, validate_config
+from .config import LAZY_MODE, validate_config
+from .model_load_profiles import CHAT_LOAD_MODE_NAME
 from .diagnostics.recommendations import recalculate_placement_for_context_increase
 from .gpu_lifecycle import GPU_LIFECYCLE_LOCK
 from .interrupts import install_abort_callback
@@ -241,7 +242,7 @@ def _load_model_in_background(
             f"KV cache: {runtime_settings['type_k']}/{runtime_settings['type_v']} | "
             f"Unified KV: {runtime_settings['kv_unified']}"
         )
-        print(f"Load mode: {LOAD_MODE} | Lazy mode: {LAZY_MODE}")
+        print(f"Load mode: {CHAT_LOAD_MODE_NAME} | Lazy mode: {LAZY_MODE}")
         print(
             f"CPU_MOE (force all MoE layers to CPU): {runtime_settings['cpu_moe']} | "
             f"N_CPU_MOE (partial offload count): {runtime_settings['n_cpu_moe']} | "

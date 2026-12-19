@@ -7,7 +7,8 @@ import re
 from typing import Any
 
 from .knowledge_common import (
-    ANN_INDEX_MAX_PARTITIONS, ANN_INDEX_MIN_ROWS, _normalise_vector, _now,
+    ANN_INDEX_MAX_PARTITIONS, ANN_INDEX_MIN_ROWS, VECTOR_SEARCH_METRIC,
+    _normalise_vector, _now,
 )
 
 class KnowledgeVectorMixin:
@@ -122,7 +123,7 @@ class KnowledgeVectorMixin:
 
             kwargs = {
                 "vector_column_name": "vector",
-                "metric": "cosine",
+                "metric": VECTOR_SEARCH_METRIC,
                 "index_type": "IVF_PQ",
                 "num_partitions": num_partitions,
                 "num_sub_vectors": num_sub_vectors,
@@ -152,7 +153,7 @@ class KnowledgeVectorMixin:
                 "row_count": row_count,
                 "num_partitions": num_partitions,
                 "num_sub_vectors": num_sub_vectors,
-                "metric": "cosine",
+                "metric": VECTOR_SEARCH_METRIC,
                 "index_type": "IVF_PQ",
             }
 

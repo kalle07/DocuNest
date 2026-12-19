@@ -18,8 +18,7 @@ LLAMA_LOAD_LOG_DIR = os.path.join(
     "logs",
 )
 
-# Model loading modes (resolved to the installed llama-cpp-python enums).
-LOAD_MODE = "MMAP_MLOCK"
+# Chat-only lazy-loading policy. Each model role defines its own load-mode profile.
 LAZY_MODE = "AUTO"
 
 # GPU
@@ -57,7 +56,6 @@ TYPE_K = "q8_0"
 TYPE_V = "q8_0"
 KV_UNIFIED = True
 OFFLOAD_KQV = True
-FLASH_ATTN = True
 
 # MoE CPU offloading
 # Force every MoE layer to CPU. This is independent of N_CPU_MOE, which
@@ -85,7 +83,7 @@ TEMPERATURE = 0.7
 TOP_P = 0.8
 TOP_K = 20
 MIN_P = 0.0
-MAX_TOKENS = 2048
+MAX_TOKENS = 16384
 REPEAT_PENALTY = 1.0
 FREQUENCY_PENALTY = 0.0
 PRESENCE_PENALTY = 1.5

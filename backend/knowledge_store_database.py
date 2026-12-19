@@ -142,7 +142,7 @@ class KnowledgeStoreDatabase:
         CREATE TABLE IF NOT EXISTS chat_knowledge_config (
             chat_id TEXT PRIMARY KEY, library_id TEXT REFERENCES libraries(id) ON DELETE SET NULL,
             enabled INTEGER NOT NULL DEFAULT 0, use_reranker INTEGER NOT NULL DEFAULT 1,
-            candidate_count INTEGER NOT NULL DEFAULT 30, result_count INTEGER NOT NULL DEFAULT 6,
+            candidate_count INTEGER NOT NULL DEFAULT 30, result_count INTEGER NOT NULL DEFAULT 10,
             updated_at TEXT NOT NULL
         );
         CREATE TABLE IF NOT EXISTS chat_knowledge_selection (
@@ -170,7 +170,7 @@ class KnowledgeStoreDatabase:
             enabled INTEGER NOT NULL DEFAULT 0,
             use_reranker INTEGER NOT NULL DEFAULT 1,
             candidate_count INTEGER NOT NULL DEFAULT 30,
-            result_count INTEGER NOT NULL DEFAULT 6,
+            result_count INTEGER NOT NULL DEFAULT 10,
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL,
             UNIQUE(owner_type, owner_id)
@@ -217,6 +217,10 @@ class KnowledgeStoreDatabase:
             embedding_rank INTEGER, rerank_rank INTEGER,
             embedding_query_ranks_json TEXT NOT NULL DEFAULT '[]',
             query_rank_details_json TEXT NOT NULL DEFAULT '[]',
+            context_group_rank INTEGER,
+            context_group_score REAL,
+            context_group_size INTEGER,
+            merged_with_json TEXT NOT NULL DEFAULT '[]',
             PRIMARY KEY(retrieval_id, rank)
         );
         """
@@ -248,6 +252,10 @@ class KnowledgeStoreDatabase:
                 ("rerank_rank", "INTEGER"),
                 ("embedding_query_ranks_json", "TEXT NOT NULL DEFAULT '[]'"),
                 ("query_rank_details_json", "TEXT NOT NULL DEFAULT '[]'"),
+                ("context_group_rank", "INTEGER"),
+                ("context_group_score", "REAL"),
+                ("context_group_size", "INTEGER"),
+                ("merged_with_json", "TEXT NOT NULL DEFAULT '[]'"),
             ):
                 if column_name not in retrieval_source_columns:
                     connection.execute(

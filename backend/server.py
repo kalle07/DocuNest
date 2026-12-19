@@ -52,7 +52,7 @@ from .chat.tokenization import (
     build_reasoning_options, count_tokens, count_chat_prompt_tokens, fit_generation_tokens,
 )
 from .chat.formatting import (
-    content_to_text, iter_chat_stream, response_mapping, strip_stream_markers, strip_think_markers,
+    content_to_text, iter_chat_stream, iter_chat_stream_events, response_mapping, strip_stream_markers, strip_think_markers,
 )
 from .config import (
     MAX_TOKENS,

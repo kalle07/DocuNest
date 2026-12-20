@@ -34,7 +34,7 @@ download the 3 Models, after finished "open chat"<br>
 <img width="512" height="821" alt="grafik" src="https://github.com/user-attachments/assets/3bd91d15-abe5-4340-9f6c-1fe40050d6d6" />
 <br>
 <br>
-If you’d prefer to do it manually, follow steps 1–5.
+If you’d prefer to do it manually, follow steps 1–7.
 
 ## 1. Installer
 
@@ -154,11 +154,11 @@ Return to the Chat screen using the close button in the Knowledge window (or cli
 5. Ask a question that can be answered from the imported documents.
 <b></b>-> turn **Knowledge** **OFF**, if you only want to chat with the model or using content already in the chat!</b>
 
-Ask your document a specific semantic/meaningful question!
-It is not possible to summarise a lengthy document (for now)!
-It is not possible find or count individual words (for now)!
+* Ask your document a specific semantic/meaningful question!
+* It is not possible to summarise a lengthy document (for now)!
+* It is not possible find or count individual words (for now)!
 
-The **Generate 3 search questions first** is only optional and is available for questions that may benefit from several search formulations. Leave it unchecked for your first simple test.
+The **Generate 3 search questions** is only optional and is available for questions that may benefit from several search formulations. Leave it unchecked for your first simple test.
 
 ## 10. Review the retrieved snippets
 

@@ -7,9 +7,11 @@ This app is similar to JanAi, LM-Studio and Anything-LM, but focuses exclusively
 If you need to search for a specific word or phrase, have a look at my repository "text snippets search".<br><br>
 
 
-**EXE install ONLY FOR WINDOWS 10+ and NVIDIA RTX GPU, Vukan for Nvidia and AMD GPU ...** <br>
+**EXE install ONLY FOR WINDOWS 10+ and NVIDIA RTX GPU (>6GB), CUDA12.8 ...** <br>
 -> download (~200-500MB exe) + ~3GB Models<br>
-https://github.com/kalle07/DocuNest/releases/download/alpha-1/DocuNest-Setup-1.0.0.exe
+https://github.com/kalle07/DocuNest/releases/download/alpha-1/DocuNest-Setup-1.0.0.exe<br>
+**EXE install ONLY FOR WINDOWS 10+ Nvidia and AMD GPU, VulKan ...**<br>
+https://github.com/kalle07/DocuNest/releases/download/alpha-1/DocuNest-Setup-1.0.0_vulkan.exe<br>
 
 The ‘Code’ also focuses on Windows – sorry, those days of it being exclusively for Linux are over ^^ Just joking, but if I don’t have it, I’m not going to promote it either.<br>
 This project is linked to SimpleRAG (private for now) – which, whilst being more compatible with other platforms and is based on a different GUI concept.<br><br>

@@ -34,29 +34,19 @@ download the 3 Models, after finished "open chat"<br>
 <img width="512" height="821" alt="grafik" src="https://github.com/user-attachments/assets/3bd91d15-abe5-4340-9f6c-1fe40050d6d6" />
 <br>
 <br>
-If you’d prefer to do it manually, follow steps 1–2.
+If you’d prefer to do it manually, follow steps 1–5.
 
-## 1. Prepare the Docunest folder
+## 1. Installer
 
-1. Create a folder wherever you want to keep Docunest, for example `C:\Docunest`.
-2. Copy `Docunest.exe` into that folder.
-3. Create the following model folders:
-
-```text
-C:\Docunest\
-    Docunest.exe
-    models\
-        llm\
-        embedder\
-```
+1. Install wherever you want to keep Docunest, for example `c:\Program Files\Docunest` for program files.
+The APP creates a second folder in `%USERPROFILE%\AppData\Local\DocuNest` here are stored all setups, chats and models.
 
 These are suggested locations, not a requirement. You can store models elsewhere and select them with the **Browse** or **Open GGUF...** buttons.
 
-**Keep the GGUF model files outside the executable.** The one-file EXE does not contain your language, embedding or reranker models.
 
-## 2. Download your GGUF models
+## 2. Download your GGUF models (first start "downlaod missing models") 
 
-Download the model files from a source you trust, such as the model author's Hugging Face repository. Check the model card and license before downloading.
+Download the model files from a source you trust, such as the model author's Hugging Face repository. Check the model card and license before downloading. At the moment, the app won’t launch unless all three models are present; this is by design, to ensure it works for everyone on first launch.
 
 You need these model types, suggestion:
 
@@ -83,7 +73,7 @@ C:\Docunest\
 
 The filenames above are examples. Use the actual filenames you downloaded.
 
-## 3. Start Docunest and load the chat model (first starts automatic)
+## 3. Start Docunest and load the chat model (first starts automatic and is automatic registered)
 
 1. Double-click `Docunest.exe`.
 2. Docunest starts its local web interface and opens it in your browser. Keep the application running while you use the browser interface.
@@ -118,7 +108,7 @@ To use one:
 
 The reranker does not replace the embedding model. It improves the ordering of candidate passages after the initial search.
 
-## 6. Choose a library and topic (optional)
+## 6. Choose a library and topic (optional - it starts with a default)
 
 In **Library Management**:
 
@@ -126,7 +116,7 @@ In **Library Management**:
 2. Create a topic with **+ Topic** when you want to organize documents into a named group. For example, create `Project documentation` or `Research papers`.
 3. Keep the library root as the target when you do not need a topic, or select the topic where the imported documents should be organized.
 
-A library belongs to an embedding-model registration. When you use a different embedding model, select the library associated with that model rather than mixing embeddings from different models in one library.
+A library is associated with an embedding model registration. You can create multiple libraries, but as a rule, several topics are sufficient to cover most use cases.
 
 ## 7. Add PDF or TXT documents -> Knowledge (simple open pdf and press "PARSE AND EMBED")
 
@@ -151,20 +141,22 @@ For a first import, use **PARSE AND EMBED**.
 
 The initial chunk settings are **Chunk size (characters): 1500** and **Overlap (characters): 150** in the shown interface. Leave these values unchanged for your first test; you can tune them later if you have a reason to do so.
 
-Click **PARSE AND EMBED** and let the job finish. Do not close Docunest while the job is running. When processing is complete, the documents should appear in the library contents with their chunk counts.
+Click **PARSE AND EMBED** and let the job finish. Do not close Docunest while the job is running. When processing is complete, the documents should appear in the library contents with their chunk counts. You can take a look at the convertet pdf via small icon next to the document.
 
 ## 9. Enable Knowledge in Chat (ON/OFF)
 
-Return to the Chat screen using the close button in the Knowledge window.
+Return to the Chat screen using the close button in the Knowledge window (or click outside).
 
 1. In the Knowledge area at the bottom of the left sidebar, turn **Knowledge** **On**.
 2. Select the same library you used when importing the documents.
 3. Expand the topic/file tree and select the topics or documents you want Docunest to search. This lets you limit retrieval to relevant material.
 4. Start a **New chat** for your first test, or use an existing conversation.
 5. Ask a question that can be answered from the imported documents.
+<b></b>-> turn **Knowledge** **OFF**, if you only want to chat with the model or using content already in the chat!</b>
 
-Ask a spezif question to your document!
-It is not possible to summarise a lengthy document!
+Ask your document a specific semantic/meaningful question!
+It is not possible to summarise a lengthy document (for now)!
+It is not possible find or count individual words (for now)!
 
 The **Generate 3 search questions first** is only optional and is available for questions that may benefit from several search formulations. Leave it unchecked for your first simple test.
 

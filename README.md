@@ -58,20 +58,6 @@ You need these model types, suggestion:
 
 Use **GGUF** files for these models. An embedding model is not a chat model, and a reranker is not a replacement for an embedding model. Make sure the repository provides the correct model type and a GGUF version compatible with llama.cpp.
 
-Example folder layout:
-
-```text
-C:\Docunest\
-    Docunest.exe
-    models\
-        llm\
-            your-chat-model.gguf
-        embedder\
-            your-embedding-model.gguf
-            your-reranker.gguf
-```
-
-The filenames above are examples. Use the actual filenames you downloaded.
 
 ## 3. Start Docunest and load the chat model (first starts automatic and is automatic registered)
 

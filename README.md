@@ -38,8 +38,8 @@ If you’d prefer to do it manually, follow steps 1–7.
 
 ## 1. Installer
 
-1. Install wherever you want to keep DocuVela, for example `c:\Program Files\Docunest` for program files.
-The APP creates a second folder in `%USERPROFILE%\AppData\Local\DocuNest` here are stored all setups, chats and models.
+1. Install wherever you want to keep DocuVela, for example `c:\Program Files\DocuVela` for program files.
+The APP creates a second folder in `%USERPROFILE%\AppData\Local\DocuVela` here are stored all setups, chats and models.
 
 These are suggested locations, not a requirement. You can store models elsewhere and select them with the **Browse** or **Open GGUF...** buttons.
 

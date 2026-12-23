@@ -11,7 +11,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable
 
-from .knowledge_common import LANCEDB_PATH, KNOWLEDGE_ROOT, _sha256_file
+from .knowledge_common import LANCEDB_PATH
 from .model_paths import KNOWLEDGE_MODELS_DIR, find_model_file
 from .embedder_registry import build_embedder_identity
 from .concurrency import ReadWriteLock
@@ -151,7 +151,7 @@ class KnowledgeService(
         except (OSError, RuntimeError, ValueError, KeyError):
             import logging
 
-            logging.getLogger("docunest.models").exception(
+            logging.getLogger("docuvela.models").exception(
                 "Could not remember the selected embedding-model location."
             )
         return {key: value for key, value in result.items() if key != "metadata"}
@@ -814,7 +814,10 @@ class KnowledgeService(
         been moved or removed so the user can repair its path. Runtime activation
         belongs to explicit library activation, ingestion and retrieval paths.
         """
-        return self.store.get_chat_settings(chat_id)
+        settings = self.store.get_chat_settings(chat_id)
+        _resolved_config, documents = self.store.resolve_chat_documents(chat_id)
+        settings["enabled_document_count"] = len({str(item.get("id")) for item in documents if item.get("id")})
+        return settings
 
     def save_chat_settings(self, chat_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         """Persist Knowledge settings independently from embedder availability.
@@ -823,7 +826,10 @@ class KnowledgeService(
         model. The selected library is activated explicitly before operations
         that actually need its vectors or embedder.
         """
-        return self.store.save_chat_settings(chat_id, payload)
+        settings = self.store.save_chat_settings(chat_id, payload)
+        _resolved_config, documents = self.store.resolve_chat_documents(chat_id)
+        settings["enabled_document_count"] = len({str(item.get("id")) for item in documents if item.get("id")})
+        return settings
 
     def resolve_chat_documents(self, chat_id: str) -> tuple[dict[str, Any], list[dict[str, Any]]]:
         settings = self.get_chat_settings(chat_id)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import threading
 import time
 from pathlib import Path
@@ -14,11 +15,15 @@ from .chat.templates import (
 )
 from .config import LAZY_MODE, validate_config
 from .model_load_profiles import CHAT_LOAD_MODE_NAME
-from .diagnostics.recommendations import recalculate_placement_for_context_increase
 from .gpu_lifecycle import GPU_LIFECYCLE_LOCK
 from .interrupts import install_abort_callback
-from .model.loader import build_model_kwargs, load_model_with_optional_mtp
+from .model.loader import (
+    SpeculativeMTPInitializationError, build_model_kwargs, load_model_with_optional_mtp,
+)
+from .model.mtp_runtime import record_mtp_runtime_result
 from .operations import OperationCancelledError, OperationRegistry
+
+LOGGER = logging.getLogger(__name__)
 
 # One shared lock serializes model lifecycle operations against all generation paths.
 generation_lock = threading.Lock()
@@ -257,6 +262,14 @@ def _load_model_in_background(
         def publish_load_report(report: dict[str, Any]) -> None:
             application.state.model_load_report = report
 
+        mtp_runtime_result: dict[str, str | None] = {}
+
+        def publish_mtp_runtime_result(
+            status: str, message: str | None = None,
+        ) -> None:
+            mtp_runtime_result["status"] = status
+            mtp_runtime_result["message"] = message
+
         _check_model_operation(application, operation_id)
         application.state.load_phase = "constructing_native_model"
         _set_model_operation_phase(
@@ -277,6 +290,7 @@ def _load_model_in_background(
             mtp_draft_p_min=float(runtime_settings['mtp_draft_p_min']),
             runtime_settings=diagnostic_settings,
             analysis_callback=publish_load_report,
+            mtp_status_callback=publish_mtp_runtime_result,
         )
         # Do not publish a model after a Stop requested during native loading.
         _check_model_operation(application, operation_id)
@@ -313,6 +327,25 @@ def _load_model_in_background(
             application.state.model = model
             application.state.model_path = model_path
             application.state.model_metadata = model_info
+            mtp_status = mtp_runtime_result.get("status")
+            if mtp_status in {
+                "initialized", "api_unavailable", "configuration_unsupported",
+            }:
+                try:
+                    mtp_message = mtp_runtime_result.get("message")
+                    record_mtp_runtime_result(
+                        application.state.mtp_runtime_history,
+                        model_path,
+                        status=mtp_status,
+                        message=mtp_message,
+                    )
+                    model_info["mtp_runtime_status"] = mtp_status
+                    model_info["mtp_runtime_message"] = mtp_message
+                    if mtp_status != "initialized":
+                        runtime_settings["enable_speculative_mtp"] = False
+                        runtime_settings["mtp_draft_n_max"] = 0
+                except (OSError, RuntimeError, ValueError):
+                    pass
             application.state.runtime_settings = runtime_settings
             # Keep the last successfully loaded selection separate from live
             # fields, which are cleared when the model is unloaded. This lets
@@ -381,6 +414,22 @@ def _load_model_in_background(
         application.state.load_phase = "cancelled"
         print(f"MODEL LOAD CANCELLED: {terminal_message}")
     except Exception as exc:
+        if isinstance(exc, SpeculativeMTPInitializationError):
+            try:
+                record_mtp_runtime_result(
+                    application.state.mtp_runtime_history,
+                    model_path,
+                    status="initialization_failed",
+                    message=str(exc),
+                )
+                model_info["mtp_runtime_status"] = "initialization_failed"
+                model_info["mtp_runtime_message"] = str(exc)
+                defaults = model_info.get("defaults")
+                if isinstance(defaults, dict):
+                    defaults["enable_speculative_mtp"] = False
+                    defaults["mtp_draft_n_max"] = 0
+            except (OSError, RuntimeError, ValueError):
+                pass
         # A constructed but unpublished model is closed before releasing the
         # GPU lifecycle lock. Never overwrite an existing active model pointer.
         if model is not None and model is not getattr(application.state, "model", None):
@@ -637,7 +686,7 @@ def ensure_chat_model_loaded(application: FastAPI) -> dict[str, Any]:
         unpublished_model = getattr(application.state, "unpublished_model", None)
         if unpublished_model is not None:
             raise RuntimeError(
-                "A previous chat model could not be safely released. Restart DocuNest "
+                "A previous chat model could not be safely released. Restart DocuVela "
                 "before loading another chat model."
             )
 
@@ -645,24 +694,40 @@ def ensure_chat_model_loaded(application: FastAPI) -> dict[str, Any]:
             getattr(application.state, "last_loaded_model_path", None)
             or getattr(application.state, "model_path", None)
         )
+        path_lookup_errors: list[str] = []
         if not remembered_path:
             try:
                 from .model_locations import known_model_locations
                 remembered_path = known_model_locations().get("chat")
-            except Exception:
-                remembered_path = None
+            except Exception as exc:
+                path_lookup_errors.append(
+                    f"known model locations: {type(exc).__name__}: {exc}"
+                )
+                LOGGER.debug("Known chat-model path lookup failed; trying the default location.", exc_info=True)
         if not remembered_path:
             try:
                 from .model_downloads import suggested_model
                 suggested_path = suggested_model("chat").destination
                 if suggested_path.is_file():
                     remembered_path = suggested_path
-            except Exception:
-                remembered_path = None
+                else:
+                    path_lookup_errors.append(f"default chat model was not found at {suggested_path}")
+            except Exception as exc:
+                path_lookup_errors.append(
+                    f"default model location: {type(exc).__name__}: {exc}"
+                )
+                LOGGER.debug("Default chat-model path lookup failed.", exc_info=True)
         if not remembered_path:
+            lookup_detail = (
+                " Path lookup details: " + "; ".join(path_lookup_errors)
+                if path_lookup_errors else ""
+            )
             raise RuntimeError(
                 "No previously loaded chat model is available. Load a GGUF model before sending a message."
+                + lookup_detail
             )
+        if path_lookup_errors:
+            LOGGER.debug("Recovered chat-model path after an earlier lookup failure: %s", remembered_path)
 
         model_path = Path(remembered_path).expanduser().resolve(strict=True)
         if not model_path.is_file() or model_path.suffix.casefold() != ".gguf":

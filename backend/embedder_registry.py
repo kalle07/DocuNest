@@ -18,7 +18,7 @@ DEFAULT_EMBEDDING_CONFIG: dict[str, Any] = {
     "normalization": "l2",
     "document_prefix": "Document: ",
     "query_prefix": "",
-    "embedding_context": 4096,
+    "embedding_context": 2048,
     "embedding_batch_size": 2048,
     "embedding_micro_batch_size": 2048,
 }

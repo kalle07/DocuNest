@@ -1,4 +1,4 @@
-"""Canonical GGUF locations in the persistent per-user DocuNest data folder."""
+"""Canonical GGUF locations in the persistent per-user DocuVela data folder."""
 
 from __future__ import annotations
 
@@ -39,7 +39,7 @@ def find_model_file(directory: PathLike, filename: str) -> Path | None:
 
 
 def ensure_model_directory(directory: Path) -> Path:
-    """Create and return the canonical DocuNest model folder."""
+    """Create and return the canonical DocuVela model folder."""
     target = Path(directory).expanduser()
     target.mkdir(parents=True, exist_ok=True)
     return target

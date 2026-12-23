@@ -111,6 +111,7 @@ from .chat_routes import (
     _clear_turn_retrieval_metadata, _create_generation_response, stop_generation,
     send_message_from_history, generate_chat_query_suggestions, chat,
 )
+from .chat_attachment_routes import router as chat_attachment_router
 from .session_routes import (
     router as session_router, list_chats, create_chat, rename_chat, delete_chat,
     create_folder, rename_folder, delete_folder, transfer_library_item, history,
@@ -118,6 +119,7 @@ from .session_routes import (
 )
 
 from .session import SessionStore
+from .chat_attachments import cleanup_orphan_chat_attachments
 from .storage.paths import APP_DATA_DIR
 from .knowledge import KnowledgeService
 from .operations import OperationRegistry
@@ -166,6 +168,7 @@ async def lifespan(application: FastAPI):
         "status": "pending", "message": "Default chat model initialization has not run yet."
     }
     application.state.gguf_analysis_cache = {}
+    application.state.mtp_runtime_history = {}
     application.state.chat_template_parameters = set()
     application.state.system_prompt = ""
     application.state.system_prompt_template = ""
@@ -176,6 +179,12 @@ async def lifespan(application: FastAPI):
     print(f"Local file-manager import helper token ready: {helper_token_path}")
     application.state.knowledge = KnowledgeService()
     knowledge = application.state.knowledge
+    removed_attachment_dirs = cleanup_orphan_chat_attachments(set(sessions.chat_ids()))
+    if removed_attachment_dirs:
+        print(
+            "Removed stale or orphaned temporary chat attachment data for "
+            f"{len(removed_attachment_dirs)} deleted chat(s)."
+        )
     bind_session_store = getattr(knowledge, "bind_session_store", None)
     if callable(bind_session_store):
         bind_session_store(sessions)
@@ -206,7 +215,7 @@ async def lifespan(application: FastAPI):
     application.state.knowledge_model_startup_thread.start()
 
     print(
-        "Browser server is available. DocuNest automatically loads the built-in "
+        "Browser server is available. DocuVela automatically loads the built-in "
         "LFM3, BGE-M3 and BGE reranker GGUF files when their expected filenames "
         "are present in the per-user model folders."
     )
@@ -297,11 +306,11 @@ async def lifespan(application: FastAPI):
 
         if cleanup_errors:
             print(
-                "\nDocuNest shutdown finished with cleanup warning(s). "
+                "\nDocuVela shutdown finished with cleanup warning(s). "
                 "See the runtime log for details."
             )
         else:
-            print("\nDocuNest shutdown complete. All loaded models were unloaded.")
+            print("\nDocuVela shutdown complete. All loaded models were unloaded.")
 
 app = FastAPI(
     title="Local GGUF Chat",
@@ -390,3 +399,4 @@ app.include_router(model_router)
 app.include_router(settings_router)
 app.include_router(chat_router)
 app.include_router(session_router)
+app.include_router(chat_attachment_router)

@@ -14,6 +14,7 @@ from fastapi import APIRouter, HTTPException, Request
 
 from .api_models.model import ModelAnalyzeRequest, ModelLoadRequest
 from .chat.tokenization import build_reasoning_options, count_chat_prompt_tokens
+from .chat_attachments import append_pinned_attachment_context, load_chat_attachment
 from .config import (
     MAX_TOKENS, kv_cache_type_id, validate_config,
 )
@@ -174,6 +175,9 @@ def status(request: Request, session_id: str = "default") -> dict[str, Any]:
                 else None
             )
             status_generation_messages = status_helpers["build_generation_messages"](status_messages)
+            append_pinned_attachment_context(
+                status_generation_messages, load_chat_attachment(session_id), chat_id=session_id
+            )
             context_used = count_chat_prompt_tokens(
                 model, status_generation_messages, reasoning_prefix=status_reasoning_prefix
             )
@@ -305,6 +309,13 @@ def analyze_model_endpoint(
         _check_model_operation(registry, operation_id)
         try:
             model_info = inspect_gguf_model(model_path)
+            from .model.mtp_runtime import apply_mtp_runtime_result
+
+            apply_mtp_runtime_result(
+                model_info,
+                getattr(request.app.state, "mtp_runtime_history", {}),
+                model_path,
+            )
         except RuntimeError as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
         except Exception as exc:
@@ -330,7 +341,7 @@ def analyze_model_endpoint(
 
                 remember_model_location("chat", model_path)
             except (OSError, RuntimeError, ValueError):
-                logging.getLogger("docunest.models").exception(
+                logging.getLogger("docuvela.models").exception(
                     "Could not remember the selected chat-model location: %s", model_path
                 )
 
@@ -974,7 +985,7 @@ def unload_all_models_endpoint(request: Request) -> dict[str, Any]:
     except HTTPException:
         raise
     except Exception as exc:
-        logger = logging.getLogger("docunest.models")
+        logger = logging.getLogger("docuvela.models")
         logger.exception("Unload-all operation failed.")
         raise HTTPException(
             status_code=500,

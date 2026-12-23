@@ -14,8 +14,16 @@ from .session import get_session_store
 from .knowledge_routes.common import _knowledge_service
 from .settings_routes import _discard_session_system_prompts
 from .chat_routes import _message_storage_index, _clear_turn_retrieval_metadata
+from .chat_attachments import copy_chat_attachment_data, delete_chat_attachment_data
 
 router = APIRouter()
+
+def _add_legacy_plagiarism_phrase_highlights(findings: Any) -> Any:
+    """Add phrase ranges to older saved comparison results when missing."""
+    from .knowledge_retrieval.plagiarism import ensure_plagiarism_phrase_highlights
+
+    return ensure_plagiarism_phrase_highlights(findings)
+
 
 def _session_store(application: Any) -> Any:
     """Resolve the one SessionStore owned by the application."""
@@ -67,6 +75,9 @@ def delete_chat(chat_id: str, request: Request) -> dict[str, Any]:
         try:
             result = session_store.delete_chat(chat_id)
             _discard_session_system_prompts(request.app, [chat_id])
+            # Clean chat-owned files immediately after deleting the chat record;
+            # permanent Knowledge cleanup must not prevent this cleanup.
+            result["attachment_cleanup"] = delete_chat_attachment_data(chat_id)
             result["knowledge_cleanup"] = _knowledge_service(request.app).store.delete_chat_data(chat_id)
             return result
         except (KeyError, ValueError) as exc:
@@ -109,6 +120,10 @@ def delete_folder(folder_id: str, request: Request) -> dict[str, Any]:
             result = session_store.delete_folder(folder_id)
             deleted_chat_ids = result.get("deleted_chat_ids", [])
             _discard_session_system_prompts(request.app, deleted_chat_ids)
+            result["attachment_cleanup"] = {
+                chat_id: delete_chat_attachment_data(chat_id)
+                for chat_id in deleted_chat_ids
+            }
             _knowledge_service(request.app).store.delete_topic_retrieval_contexts(
                 result.get("deleted_folder_ids", [folder_id])
             )
@@ -215,10 +230,12 @@ def transfer_library_item(body: LibraryTransferRequest, request: Request) -> dic
                             source_chat_id, copied_chat_id
                         )
                         session_store.remap_retrieval_ids(copied_chat_id, retrieval_id_map)
+                        copy_chat_attachment_data(source_chat_id, copied_chat_id)
                 except Exception as exc:
                     # Avoid leaving a copied chat/folder with only some of its
                     # knowledge state cloned if the metadata transaction fails.
                     for copied_chat_id in chat_id_map.values():
+                        delete_chat_attachment_data(copied_chat_id)
                         knowledge.store.delete_chat_data(copied_chat_id)
                     if body.kind == "folder":
                         try:
@@ -255,6 +272,11 @@ def history(request: Request, session_id: str = "default") -> dict[str, Any]:
                 "role": message["role"],
                 "content": message.get("content", ""),
                 "thinking": message.get("thinking", "") if message["role"] == "assistant" else "",
+                "plagiarism_findings": (
+                    _add_legacy_plagiarism_phrase_highlights(
+                        message.get("plagiarism_findings")
+                    ) if message["role"] == "assistant" else None
+                ),
                 "sources": message.get("sources", []) if message["role"] == "assistant" else [],
                 "source_info": message.get("source_info") if message["role"] == "assistant" else None,
                 "retrieval_id": message.get("retrieval_id") if message["role"] == "assistant" else None,

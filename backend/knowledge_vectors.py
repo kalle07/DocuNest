@@ -11,6 +11,9 @@ from .knowledge_common import (
     _normalise_vector, _now,
 )
 
+LOGGER = logging.getLogger(__name__)
+PENDING_INDEX_CLEANUP_SETTING = "pending_index_version_cleanup"
+
 class KnowledgeVectorMixin:
     """Mixin for vector operations."""
 
@@ -56,14 +59,16 @@ class KnowledgeVectorMixin:
 
 
     @staticmethod
-    def _has_vector_ann_index(table: Any) -> bool:
+    def _has_vector_ann_index(table: Any) -> bool | None:
+        """Return True/False when inspectable, or None when index state is unknown."""
         list_indices = getattr(table, "list_indices", None)
         if not callable(list_indices):
-            return False
+            return None
         try:
             indices = list_indices()
-        except Exception:
-            return False
+        except Exception as exc:
+            LOGGER.debug("LanceDB ANN index inspection is unavailable: %s", exc, exc_info=True)
+            return None
         for item in indices or []:
             if isinstance(item, dict):
                 columns = item.get("columns") or item.get("column") or []
@@ -97,6 +102,18 @@ class KnowledgeVectorMixin:
             except (TypeError, ValueError):
                 previously_indexed_rows = 0
             has_index = self._has_vector_ann_index(table)
+            if has_index is None:
+                # Do not mistake an inspection failure for proof that no index
+                # exists. Creating a second index could fail or disturb a valid one.
+                LOGGER.info(
+                    "ANN index state could not be inspected; leaving the existing index unchanged."
+                )
+                return {
+                    "status": "index_state_unknown",
+                    "row_count": row_count,
+                    "index_type": None,
+                    "note": "Index inspection unavailable; index creation was skipped safely.",
+                }
             growth_requires_rebuild = (
                 has_index and previously_indexed_rows > 0
                 and row_count >= max(ANN_INDEX_MIN_ROWS, int(previously_indexed_rows * 1.25))
@@ -158,6 +175,103 @@ class KnowledgeVectorMixin:
             }
 
 
+    def _pending_index_version_cleanups(self) -> list[dict[str, Any]]:
+        settings = self._vector_settings()
+        values = self.store._parse_setting(
+            settings.get(PENDING_INDEX_CLEANUP_SETTING), []
+        )
+        return [item for item in values if isinstance(item, dict)] if isinstance(values, list) else []
+
+    def _save_pending_index_version_cleanups(
+        self, entries: list[dict[str, Any]],
+    ) -> None:
+        if len(entries) > 1000:
+            raise RuntimeError(
+                "The pending vector-cleanup queue is full; refusing to discard older cleanup records."
+            )
+        self._set_vector_setting(PENDING_INDEX_CLEANUP_SETTING, entries)
+
+    def _record_pending_index_version_cleanup(
+        self, document_id: str, index_version: str, error: Exception,
+    ) -> bool:
+        """Persist an obsolete/incomplete index version for a later safe retry."""
+        if not re.fullmatch(r"[0-9a-fA-F]{32}", str(document_id)) or not re.fullmatch(
+            r"[0-9a-fA-F]{32}", str(index_version)
+        ):
+            LOGGER.error("Refusing to queue invalid vector cleanup identifiers.")
+            return False
+        try:
+            entries = self._pending_index_version_cleanups()
+            existing = next((
+                item for item in entries
+                if item.get("document_id") == document_id
+                and item.get("index_version") == index_version
+            ), None)
+            if existing is None:
+                entries.append({
+                    "document_id": document_id,
+                    "index_version": index_version,
+                    "attempts": 0,
+                })
+            self._save_pending_index_version_cleanups(entries)
+        except Exception:
+            LOGGER.exception(
+                "Could not persist pending vector cleanup for document %s, index version %s.",
+                document_id, index_version,
+            )
+            return False
+        LOGGER.info(
+            "Vector cleanup queued for document %s, index version %s: %s",
+            document_id, index_version, error,
+        )
+        return True
+
+    def _retry_pending_index_version_cleanups(
+        self, table: Any, *, lock_already_held: bool = False,
+    ) -> dict[str, int]:
+        """Retry exact index-version deletions without touching active versions."""
+        entries = self._pending_index_version_cleanups()
+        if not entries or table is None:
+            return {"cleaned": 0, "pending": len(entries)}
+
+        def retry() -> tuple[int, list[dict[str, Any]]]:
+            cleaned = 0
+            pending: list[dict[str, Any]] = []
+            for item in entries:
+                document_id = str(item.get("document_id") or "")
+                index_version = str(item.get("index_version") or "")
+                if not re.fullmatch(r"[0-9a-fA-F]{32}", document_id) or not re.fullmatch(
+                    r"[0-9a-fA-F]{32}", index_version
+                ):
+                    # Preserve malformed records for inspection rather than
+                    # silently dropping evidence of potentially stale rows.
+                    LOGGER.error("Malformed pending vector-cleanup entry retained for inspection.")
+                    pending.append(dict(item))
+                    continue
+                try:
+                    table.delete(
+                        f"document_id = '{document_id}' AND index_version = '{index_version}'"
+                    )
+                    cleaned += 1
+                except Exception as exc:
+                    failed = dict(item)
+                    failed["attempts"] = int(failed.get("attempts") or 0) + 1
+                    failed["last_error"] = f"{type(exc).__name__}: {exc}"
+                    pending.append(failed)
+                    LOGGER.debug(
+                        "Vector cleanup retry remains pending for document %s, index version %s: %s",
+                        document_id, index_version, exc,
+                    )
+            return cleaned, pending
+
+        if lock_already_held:
+            cleaned, pending = retry()
+        else:
+            with self.vector_access_lock.write_lock():
+                cleaned, pending = retry()
+        self._save_pending_index_version_cleanups(pending)
+        return {"cleaned": cleaned, "pending": len(pending)}
+
     def maintain_vectors(
         self, *, rebuild_index: bool = False, cleanup_older_than_days: int = 7,
     ) -> dict[str, Any]:
@@ -172,6 +286,10 @@ class KnowledgeVectorMixin:
             maintenance: dict[str, Any] = {
                 "compaction": "not_supported", "old_versions": "not_cleaned"
             }
+            cleanup_retry = self._retry_pending_index_version_cleanups(
+                table, lock_already_held=True
+            )
+            maintenance["pending_index_cleanup"] = cleanup_retry
             optimize = getattr(table, "optimize", None)
             if callable(optimize):
                 try:
@@ -301,7 +419,12 @@ class KnowledgeVectorMixin:
         """Collect document IDs across every registered embedder database."""
         if not getattr(self, "registry_enabled", False):
             _db, table = self._vector_db_for_cleanup()
-            return self._vector_document_ids(table) if table is not None else set()
+            if table is None:
+                return set()
+            document_ids = self._vector_document_ids(table)
+            if document_ids is None:
+                raise RuntimeError("Could not inspect document IDs in the active vector database.")
+            return document_ids
 
         import lancedb
 
@@ -323,8 +446,9 @@ class KnowledgeVectorMixin:
                 if table is None:
                     continue
                 ids = self._vector_document_ids(table)
-                if ids is not None:
-                    document_ids.update(ids)
+                if ids is None:
+                    raise RuntimeError(f"Could not inspect document IDs in vector database: {path}")
+                document_ids.update(ids)
             finally:
                 if owned_connection:
                     close = getattr(db, "close", None)
@@ -387,6 +511,7 @@ class KnowledgeVectorMixin:
         result = {"vectors_deleted": deleted}
         if failures:
             result["vector_cleanup_errors"] = failures
+            result["vector_cleanup_error"] = "; ".join(failures)
         return result
 
 
@@ -465,7 +590,16 @@ class KnowledgeVectorMixin:
         try:
             arrow_table = to_arrow(columns=["document_id"])
         except TypeError:
-            arrow_table = to_arrow()
+            try:
+                arrow_table = to_arrow()
+            except Exception as exc:
+                raise RuntimeError(
+                    f"Could not inspect document IDs in the vector table: {type(exc).__name__}: {exc}"
+                ) from exc
+        except Exception as exc:
+            raise RuntimeError(
+                f"Could not inspect document IDs in the vector table: {type(exc).__name__}: {exc}"
+            ) from exc
         try:
             values = arrow_table.column("document_id").to_pylist()
         except AttributeError:

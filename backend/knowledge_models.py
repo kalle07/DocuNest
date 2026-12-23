@@ -125,24 +125,25 @@ class KnowledgeModelMixin:
                 raise RuntimeError(
                     f"This llama-cpp-python build does not expose {pooling_names[config['pooling_type']]} ."
                 )
-            kwargs = {"pooling_type": pooling, "n_ctx": config["embedding_context"]}
-        config = normalize_embedding_config(embedding_config) if not reranker else None
-        # Keep runtime placement independent from vector identity. Embedding
-        # batch/pooling settings come from the registered configuration.
+            # Snippets are capped at 5,000 characters, so a 2,048-token
+            # context comfortably covers the default embedding input while
+            # reducing VRAM use. Keep this fixed for older registrations too.
+            kwargs = {"pooling_type": pooling, "n_ctx": 2048, "n_seq_max": 1}
+        # GPU placement remains independent from vector identity. Pooling is
+        # retained from the embedder registration; runtime memory settings are fixed.
         load_options = (
             build_reranker_load_options(llama_cpp)
             if reranker else build_embedder_load_options(llama_cpp)
         )
         kwargs.update({
             "model_path": str(model_path), "n_gpu_layers": int(n_gpu_layers),
-            "n_batch": config["embedding_batch_size"] if config else 2048,
-            "n_ubatch": config["embedding_micro_batch_size"] if config else 2048,
+            "n_batch": 2048,
+            "n_ubatch": 2048,
             "n_threads": max(1, os.cpu_count() or 8),
             **load_options,
             "verbose": False, "embeddings": True,
         })
-        # Match the original add-on ingestion loader exactly: it used n_ctx=4096
-        # and did not pass n_ctx_seq or n_tokens to LlamaEmbedding.
+        # Keep embedder and reranker runtime contexts independent of the chat model.
         return LlamaEmbedding(**kwargs)
 
 
@@ -715,7 +716,7 @@ class KnowledgeModelMixin:
         # for a model the user deliberately selected.
         candidates: list[Path] = []
         # Preserve only an explicitly selected absolute custom model path.
-        # Relative project/CWD paths are not searched in DocuNest.
+        # Relative project/CWD paths are not searched in DocuVela.
         if isinstance(saved, str) and saved.strip():
             saved_path = Path(saved).expanduser()
             if saved_path.is_absolute():

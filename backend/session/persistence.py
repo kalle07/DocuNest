@@ -158,6 +158,9 @@ class SessionPersistenceMixin:
                                 thinking = item.get("thinking")
                                 if isinstance(thinking, str) and thinking:
                                     restored["thinking"] = thinking
+                                plagiarism_findings = item.get("plagiarism_findings")
+                                if isinstance(plagiarism_findings, dict):
+                                    restored["plagiarism_findings"] = plagiarism_findings
                                 sources = item.get("sources")
                                 if isinstance(sources, list):
                                     restored["sources"] = [
@@ -222,9 +225,18 @@ class SessionPersistenceMixin:
                                     latest_retrieval_turn_id = turn_id
                                     if isinstance(retrieval_id, str):
                                         retrieval_turns_by_id[retrieval_id] = turn_id
-                                elif assistant.get("knowledge_search_performed") is True:
-                                    # An empty historical search did not create a
-                                    # new source set to associate with later copies.
+                                elif (
+                                    assistant.get("knowledge_search_performed") is True
+                                    or isinstance(assistant.get("plagiarism_findings"), dict)
+                                ):
+                                    # A plagiarism comparison is turn-scoped display
+                                    # metadata too, even though it has no ordinary
+                                    # retrieved-source list to migrate.
+                                    if index > 0 and valid[index - 1].get("role") == "user":
+                                        user_turn = valid[index - 1]
+                                        turn_id = str(user_turn.get("turn_id") or uuid.uuid4().hex)
+                                        user_turn["turn_id"] = turn_id
+                                        assistant.setdefault("retrieval_turn_id", turn_id)
                                     latest_retrieval_turn_id = None
                             session.messages = valid
                     session.last_speed_tokens_per_second = payload.get("last_speed_tokens_per_second")

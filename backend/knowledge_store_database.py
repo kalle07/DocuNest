@@ -7,6 +7,7 @@ This module owns only database infrastructure. Domain operations remain on
 from __future__ import annotations
 
 from contextlib import contextmanager
+import json
 import sqlite3
 import threading
 from pathlib import Path
@@ -143,6 +144,9 @@ class KnowledgeStoreDatabase:
             chat_id TEXT PRIMARY KEY, library_id TEXT REFERENCES libraries(id) ON DELETE SET NULL,
             enabled INTEGER NOT NULL DEFAULT 0, use_reranker INTEGER NOT NULL DEFAULT 1,
             candidate_count INTEGER NOT NULL DEFAULT 30, result_count INTEGER NOT NULL DEFAULT 10,
+            plagiarism_enabled INTEGER NOT NULL DEFAULT 0,
+            plagiarism_max_distance REAL NOT NULL DEFAULT 0.20,
+            plagiarism_min_reranker_score REAL NOT NULL DEFAULT 0.0,
             updated_at TEXT NOT NULL
         );
         CREATE TABLE IF NOT EXISTS chat_knowledge_selection (
@@ -171,6 +175,9 @@ class KnowledgeStoreDatabase:
             use_reranker INTEGER NOT NULL DEFAULT 1,
             candidate_count INTEGER NOT NULL DEFAULT 30,
             result_count INTEGER NOT NULL DEFAULT 10,
+            plagiarism_enabled INTEGER NOT NULL DEFAULT 0,
+            plagiarism_max_distance REAL NOT NULL DEFAULT 0.20,
+            plagiarism_min_reranker_score REAL NOT NULL DEFAULT 0.0,
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL,
             UNIQUE(owner_type, owner_id)
@@ -226,6 +233,25 @@ class KnowledgeStoreDatabase:
         """
         with self._lock, self._connection() as connection:
             connection.executescript(schema)
+            self._migrate_legacy_chunk_defaults(connection)
+            # Plagiarism comparison is a per-chat/topic retrieval-context option.
+            # Keep additive compatibility columns in both authoritative context
+            # settings and the legacy per-chat mirror used by older operations.
+            for table_name in ("chat_knowledge_config", "retrieval_contexts"):
+                columns = {
+                    row["name"] for row in connection.execute(
+                        f"PRAGMA table_info({table_name})"
+                    ).fetchall()
+                }
+                for column_name, definition in (
+                    ("plagiarism_enabled", "INTEGER NOT NULL DEFAULT 0"),
+                    ("plagiarism_max_distance", "REAL NOT NULL DEFAULT 0.20"),
+                    ("plagiarism_min_reranker_score", "REAL NOT NULL DEFAULT 0.0"),
+                ):
+                    if column_name not in columns:
+                        connection.execute(
+                            f"ALTER TABLE {table_name} ADD COLUMN {column_name} {definition}"
+                        )
             library_columns = {
                 row["name"] for row in connection.execute("PRAGMA table_info(libraries)").fetchall()
             }
@@ -423,3 +449,33 @@ class KnowledgeStoreDatabase:
                 "SELECT 1 FROM documents d JOIN library_documents ld ON ld.document_id=d.id "
                 "WHERE imported_sources.path=d.source_path OR imported_sources.path=d.text_path)"
             )
+
+
+    @staticmethod
+    def _migrate_legacy_chunk_defaults(connection: sqlite3.Connection) -> None:
+        """Move the previously implicit 1,500/150 defaults to 2,000/200.
+
+        Only migrate when both saved values still equal the previous defaults.
+        Any non-default pair is treated as an intentional user configuration.
+        """
+        rows = connection.execute(
+            "SELECT key,value FROM model_settings WHERE key IN ('chunk_size','chunk_overlap')"
+        ).fetchall()
+        values: dict[str, int] = {}
+        for row in rows:
+            try:
+                values[row['key']] = int(json.loads(row['value']))
+            except (TypeError, ValueError, json.JSONDecodeError):
+                return
+        if values != {'chunk_size': 1500, 'chunk_overlap': 150}:
+            return
+
+        now = _now()
+        connection.execute(
+            "UPDATE model_settings SET value=?,updated_at=? WHERE key='chunk_size'",
+            (json.dumps(DEFAULT_CHUNK_SIZE), now),
+        )
+        connection.execute(
+            "UPDATE model_settings SET value=?,updated_at=? WHERE key='chunk_overlap'",
+            (json.dumps(DEFAULT_OVERLAP), now),
+        )

@@ -8,7 +8,7 @@ If you need to search for a specific word or phrase, have a look at my repositor
 
 
 **EXE install ONLY FOR WINDOWS 10+ and NVIDIA RTX GPU (>6GB), CUDA12.8** <br>
--> download (~200-500MB exe) + ~3GB Models<br>
+-> download (~200-700MB exe) + ~3GB Models<br>
 https://github.com/kalle07/DocuVela/releases/download/alpha-101/DocuVela-Setup-1.0.1.exe<br>
 **EXE install ONLY FOR WINDOWS 10+ Nvidia and AMD GPU, VulKan**<br>
 https://github.com/kalle07/DocuVela/releases/download/alpha-101/DocuVela-Setup-1.0.1-vulkan.exe<br>

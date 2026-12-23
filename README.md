@@ -210,7 +210,7 @@ Loading a chat model alone does not index your PDFs. Adding PDFs alone does not 
 ---
 
 <br>
-📥 Downloads: <!--download-count-->005<!--/download-count--> 
+📥 Downloads: <!--download-count-->008<!--/download-count--> 
 <br>
 
 ---

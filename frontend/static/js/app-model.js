@@ -245,11 +245,20 @@ function populateModelSetup(modelInfo, {showPanel = true} = {}) {
   document.getElementById('setting-moe-cache-share').value = '0';
   syncMoeSettings();
 
-  document.getElementById('mtp-detection-note').textContent = modelInfo.mtp_detected
-    ? `${modelInfo.mtp_detection_status}. MTP is pre-enabled; verify runtime/build support.`
-    : modelInfo.mtp_metadata_present
-      ? 'MTP-related metadata is present but not enabled. You can override this manually if appropriate.'
-      : 'MTP was not detected. Absence of metadata does not prove it is unsupported.';
+  const mtpNote = document.getElementById('mtp-detection-note');
+  if (modelInfo.mtp_runtime_status === 'initialization_failed') {
+    mtpNote.textContent = `${modelInfo.mtp_detection_status || 'MTP metadata detected'}. Native MTP initialization failed previously for this unchanged GGUF in the current app session. MTP is now OFF by default; you can manually retry it.`;
+  } else if (['api_unavailable', 'configuration_unsupported'].includes(modelInfo.mtp_runtime_status)) {
+    mtpNote.textContent = `${modelInfo.mtp_detection_status || 'MTP metadata detected'}. ${modelInfo.mtp_runtime_message || 'The current llama-cpp-python build cannot enable speculative MTP.'} MTP is OFF by default; the model can still load normally.`;
+  } else if (modelInfo.mtp_runtime_status === 'initialized') {
+    mtpNote.textContent = `${modelInfo.mtp_detection_status || 'MTP metadata detected'}. Native MTP initialization succeeded previously in this app session.`;
+  } else {
+    mtpNote.textContent = modelInfo.mtp_detected
+      ? `${modelInfo.mtp_detection_status}. MTP is pre-enabled from GGUF metadata; native runtime support is verified only during model initialization.`
+      : modelInfo.mtp_metadata_present
+        ? 'MTP-related metadata is present but not enabled. You can override this manually if appropriate.'
+        : 'MTP was not detected. Absence of metadata does not prove it is unsupported.';
+  }
   mtpToggle.checked = Boolean(defaults.enable_speculative_mtp);
   document.getElementById('setting-mtp-n-max').value = defaults.mtp_draft_n_max ?? (mtpToggle.checked ? 3 : 0);
   document.getElementById('setting-mtp-p-min').value = defaults.mtp_draft_p_min ?? 0;
@@ -644,14 +653,11 @@ async function dispatchModelLoad(operation, onWorkerAccepted = () => {}) {
       body: JSON.stringify({model_path: selectedModelPath, settings}),
     },
   );
-  if (!response.ok) {
-    const errorResult = await response.json();
-    throw new Error(errorResult.detail || 'Could not start model loading.');
-  }
+  if (!response.ok) await readApiJson(response, 'Could not start model loading.');
   // HTTP 2xx means the backend has accepted this operation and either started
   // its background worker or confirmed the already-unloaded terminal state.
   onWorkerAccepted();
-  const result = await response.json();
+  const result = await readApiJson(response, 'Could not start model loading.');
   if (result.effective_settings) applyEffectiveModelSettings(result.effective_settings);
   setModelStatus(result.load_status);
   runtimeElement.textContent = result.message || `Loading ${selectedModelInfo.model_name}…`;
@@ -754,6 +760,7 @@ async function openModel() {
       failureMessage = error.message || String(error);
       runtimeElement.textContent = failureMessage;
     }
+    markSelectedModelMtpInitializationFailed(failureMessage || error.message || String(error));
   } finally {
     if (operation) {
       try {
@@ -764,6 +771,65 @@ async function openModel() {
     }
     modelActionPending = false;
     updateModelActionButtons();
+  }
+}
+
+/**
+ * Remember a failed native MTP initialization in the currently selected model UI.
+ * The backend stores the same result for subsequent inspections in this session.
+ * @param {string} message - Full load failure message.
+ * @returns {void}
+ */
+function markSelectedModelMtpInitializationFailed(message) {
+  const detail = String(message || '');
+  if (!detail.includes('Speculative MTP initialization failed.')) return;
+
+  if (selectedModelInfo) {
+    selectedModelInfo.mtp_runtime_status = 'initialization_failed';
+    selectedModelInfo.mtp_runtime_message = detail;
+    if (!selectedModelInfo.defaults) selectedModelInfo.defaults = {};
+    selectedModelInfo.defaults.enable_speculative_mtp = false;
+    selectedModelInfo.defaults.mtp_draft_n_max = 0;
+  }
+  mtpToggle.checked = false;
+  document.getElementById('setting-mtp-n-max').value = '0';
+  syncMtpSettings();
+  const note = document.getElementById('mtp-detection-note');
+  if (note) {
+    note.textContent = 'GGUF MTP metadata was detected, but native MTP initialization failed. MTP has been turned OFF for the next load of this file; you can manually re-enable it to retry.';
+  }
+}
+
+/**
+ * Reflects the MTP result of a successful native model load in the setup panel.
+ * @param {Object|null} modelInfo - Metadata for the currently loaded GGUF.
+ * @returns {void}
+ */
+function syncLoadedMtpRuntimeStatus(modelInfo) {
+  if (!modelInfo || !selectedModelInfo) return;
+  if (selectedModelPath && modelInfo.model_path
+      && normalizeModelPath(selectedModelPath) !== normalizeModelPath(modelInfo.model_path)) return;
+  const runtimeStatus = modelInfo.mtp_runtime_status;
+  if (!['initialized', 'api_unavailable', 'configuration_unsupported'].includes(runtimeStatus)) return;
+  if (selectedModelInfo.mtp_runtime_status === runtimeStatus) return;
+
+  selectedModelInfo.mtp_runtime_status = runtimeStatus;
+  selectedModelInfo.mtp_runtime_message = modelInfo.mtp_runtime_message || null;
+  const note = document.getElementById('mtp-detection-note');
+  if (runtimeStatus === 'initialized') {
+    if (note) note.textContent = `${selectedModelInfo.mtp_detection_status || 'MTP metadata detected'}. Native MTP initialization succeeded for this model in the current app session.`;
+    return;
+  }
+
+  mtpToggle.checked = false;
+  document.getElementById('setting-mtp-n-max').value = '0';
+  syncMtpSettings();
+  if (selectedModelInfo.defaults) {
+    selectedModelInfo.defaults.enable_speculative_mtp = false;
+    selectedModelInfo.defaults.mtp_draft_n_max = 0;
+  }
+  if (note) {
+    note.textContent = `${selectedModelInfo.mtp_detection_status || 'MTP metadata detected'}. ${modelInfo.mtp_runtime_message || 'The current llama-cpp-python build could not enable speculative MTP.'} MTP is OFF by default for this unchanged GGUF in the current app session; you can manually override it.`;
   }
 }
 
@@ -860,6 +926,7 @@ async function loadSelectedModel() {
       runtimeElement.textContent = failureMessage;
       loadSelectedModelButton.disabled = false;
     }
+    markSelectedModelMtpInitializationFailed(failureMessage || error.message || String(error));
   } finally {
     if (operation) {
       try {
@@ -919,12 +986,9 @@ async function unloadModel() {
       '/api/model/unload',
       {method: 'POST'},
     );
-    if (!response.ok) {
-      const errorResult = await response.json();
-      throw new Error(errorResult.detail || 'Could not unload model.');
-    }
+    if (!response.ok) await readApiJson(response, 'Could not unload model.');
     backgroundUnloadStarted = true;
-    const result = await response.json();
+    const result = await readApiJson(response, 'Could not unload model.');
     setModelStatus(result.load_status);
     runtimeElement.textContent = result.message || 'Model unload requested.';
     backgroundUnloadStarted = result.load_status === 'unloading';
@@ -995,7 +1059,8 @@ async function restoreHistory({clear = false} = {}) {
     for (const item of history.messages) {
       const message = addMessage(item.role, item.content, item.index, {
         sources: item.sources || [], sourceInfo: item.source_info || null,
-        stats: item.stats || null, thinking: item.thinking || ''
+        stats: item.stats || null, thinking: item.thinking || '',
+        plagiarismFindings: item.plagiarism_findings || null
       });
       updateMessage(message, true);
     }
@@ -1022,8 +1087,7 @@ async function loadSystemPrompt() {
   const response = await fetchWithTimeout(
     `/api/settings/system-prompt?session_id=${encodeURIComponent(requestedSessionId)}`
   );
-  if (!response.ok) throw new Error('Could not load the system prompt setting.');
-  const result = await response.json();
+  const result = await readApiJson(response, 'Could not load the system prompt setting.');
   const responseRevision = Number(result.revision);
   if (requestedSessionId !== sessionId) return;
   if (
@@ -1076,8 +1140,7 @@ async function persistSystemPrompt({force = false} = {}) {
         model_revision: requestedModelRevision
       })
     });
-    const result = await response.json();
-    if (!response.ok) throw new Error(result.detail || 'Could not save system prompt.');
+    const result = await readApiJson(response, 'Could not save system prompt.');
     if (
       requestedSessionId !== sessionId
       || requestedModelRevision !== systemPromptModelRevision
@@ -1123,8 +1186,8 @@ function updateSystemPromptStatus(knowledgeEnabled, promptState) {
  * @returns {Promise<void>} Resolves when the operation completes.
  * @throws {Error} If the operation cannot complete.
  */
-async function resetSystemPromptToTemplate() {
-  if (!systemPromptInput || !resetSystemPromptButton) return;
+async function resetSystemPromptToTemplate({silent = false} = {}) {
+  if (!systemPromptInput || !resetSystemPromptButton) return false;
   const requestedSessionId = sessionId;
   const requestedModelRevision = systemPromptModelRevision;
   clearTimeout(systemPromptSaveTimer);
@@ -1157,9 +1220,14 @@ async function resetSystemPromptToTemplate() {
       ? 'Template restored'
       : 'Default instructions restored';
     updateSystemPromptStatus(Boolean(result.include_documents), stateLabel);
+    return true;
   } catch (error) {
-    if (systemPromptStatus) systemPromptStatus.textContent = 'Restore failed';
-    runtimeElement.textContent = error.message || String(error);
+    if (!silent) {
+      if (systemPromptStatus) systemPromptStatus.textContent = 'Restore failed';
+      runtimeElement.textContent = error.message || String(error);
+      return false;
+    }
+    throw error;
   } finally {
     resetSystemPromptButton.disabled = false;
   }

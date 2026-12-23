@@ -1,4 +1,4 @@
-"""Build the DocuNest onedir distribution and optional Windows installer.
+"""Build the DocuVela onedir distribution and optional Windows installer.
 
 Build the distributable folder:
     python build.py
@@ -39,11 +39,11 @@ except ImportError:  # Keep pure build helpers importable for tests and tooling.
 
 ROOT = Path(__file__).resolve().parent
 ENTRY_POINT = ROOT / "run.py"
-APP_NAME = "DocuNest"
-DISPLAY_NAME = "DocuNest"
-APP_ICON = ROOT / "frontend" / "static" / "icons" / "docunest.ico"
+APP_NAME = "DocuVela"
+DISPLAY_NAME = "DocuVela"
+APP_ICON = ROOT / "frontend" / "static" / "icons" / "docuvela.ico"
 VERSION_FILE = ROOT / "VERSION"
-INSTALLER_SCRIPT = ROOT / "installer" / "DocuNest.iss"
+INSTALLER_SCRIPT = ROOT / "installer" / "DocuVela.iss"
 
 # Uvicorn imports these modules by name when selecting its runtime loop,
 # HTTP/WebSocket implementation, and lifespan handler.
@@ -178,7 +178,7 @@ def add_package_resources(options: list[str]) -> None:
 def parse_args() -> argparse.Namespace:
     """Parse options for the build script itself."""
     parser = argparse.ArgumentParser(
-        description="Build the DocuNest Windows onedir distribution and installer."
+        description="Build the DocuVela Windows onedir distribution and installer."
     )
     parser.add_argument(
         "--debug-console",
@@ -198,7 +198,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--installer-only",
         action="store_true",
-        help="Compile the installer from an existing dist/DocuNest folder.",
+        help="Compile the installer from an existing dist/DocuVela folder.",
     )
     return parser.parse_args()
 
@@ -210,16 +210,16 @@ def configure_parallel_build_environment() -> int:
     They only affect tools such as GNU Make, CMake, or build extensions that
     explicitly honor the corresponding environment variable.
     """
-    raw_jobs = os.environ.get("DOCUNEST_BUILD_JOBS", "8")
+    raw_jobs = os.environ.get("DOCUVELA_BUILD_JOBS", "8")
     try:
         jobs = int(raw_jobs)
     except ValueError as exc:
         raise SystemExit(
-            f"DOCUNEST_BUILD_JOBS must be a positive integer, got: {raw_jobs!r}"
+            f"DOCUVELA_BUILD_JOBS must be a positive integer, got: {raw_jobs!r}"
         ) from exc
 
     if jobs < 1:
-        raise SystemExit("DOCUNEST_BUILD_JOBS must be at least 1.")
+        raise SystemExit("DOCUVELA_BUILD_JOBS must be at least 1.")
 
     # setdefault respects explicit settings supplied by the caller.
     os.environ.setdefault("MAKEFLAGS", f"-j{jobs}")
@@ -265,8 +265,8 @@ def write_pyinstaller_version_file(version: str) -> Path:
           StringStruct('CompanyName', {DISPLAY_NAME!r}),
           StringStruct('FileDescription', '{DISPLAY_NAME} local document workspace'),
           StringStruct('FileVersion', {version!r}),
-          StringStruct('InternalName', 'DocuNest'),
-          StringStruct('OriginalFilename', 'DocuNest.exe'),
+          StringStruct('InternalName', 'DocuVela'),
+          StringStruct('OriginalFilename', 'DocuVela.exe'),
           StringStruct('ProductName', {DISPLAY_NAME!r}),
           StringStruct('ProductVersion', {version!r})
         ]
@@ -281,20 +281,29 @@ def write_pyinstaller_version_file(version: str) -> Path:
 
 
 def find_inno_compiler() -> Path | None:
-    """Locate the Inno Setup 6 command-line compiler."""
+    """Locate Inno Setup 7, then 6, using PATH or standard install locations."""
+    configured_home = os.environ.get("INNO_SETUP_HOME")
+    if configured_home:
+        home = Path(configured_home).expanduser()
+        candidate = home if home.name.casefold() == "iscc.exe" else home / "ISCC.exe"
+        if candidate.is_file():
+            return candidate
+
+    roots = (
+        os.environ.get("ProgramFiles(x86)"),
+        os.environ.get("ProgramFiles"),
+        os.environ.get("ProgramW6432"),
+    )
+    for version_folder in ("Inno Setup 7", "Inno Setup 6"):
+        for root in filter(None, roots):
+            candidate = Path(root) / version_folder / "ISCC.exe"
+            if candidate.is_file():
+                return candidate
+
     for command in ("ISCC.exe", "ISCC"):
         found = shutil.which(command)
         if found:
             return Path(found)
-
-    roots = [
-        os.environ.get("ProgramFiles(x86)"),
-        os.environ.get("ProgramFiles"),
-    ]
-    for root in filter(None, roots):
-        candidate = Path(root) / "Inno Setup 6" / "ISCC.exe"
-        if candidate.is_file():
-            return candidate
     return None
 
 
@@ -314,7 +323,7 @@ def clean_build_outputs() -> None:
         dist_directory / APP_NAME,
         dist_directory / "installer",
         # Remove generated output from the former executable identity so a
-        # stale binary cannot be mistaken for the current DocuNest build.
+        # stale binary cannot be mistaken for the current DocuVela build.
         dist_directory / "ModelChat",
     )
     for directory in generated_directories:
@@ -334,14 +343,15 @@ def clean_build_outputs() -> None:
 
 
 def compile_installer(version: str) -> Path:
-    """Compile the standard Windows installer using Inno Setup 6."""
+    """Compile the standard Windows installer using Inno Setup 7 or 6."""
     if not INSTALLER_SCRIPT.is_file():
         raise SystemExit(f"Inno Setup script not found: {INSTALLER_SCRIPT}")
     compiler = find_inno_compiler()
     if compiler is None:
         raise SystemExit(
-            "Inno Setup 6 compiler (ISCC.exe) was not found. Install Inno Setup 6 "
-            "or add its installation folder to PATH, then run: python build.py --installer-only"
+            "Inno Setup 7 (or 6) compiler (ISCC.exe) was not found. Install Inno Setup 7, "
+            "add ISCC.exe to PATH, or set INNO_SETUP_HOME, then run: "
+            "python build.py --installer-only"
         )
 
     output = ROOT / "dist" / "installer"
@@ -350,7 +360,7 @@ def compile_installer(version: str) -> Path:
     print(f"\nCompiling Windows installer with: {compiler}")
     subprocess.run(command, cwd=ROOT, check=True)
 
-    installer = output / f"DocuNest-Setup-{version}.exe"
+    installer = output / f"DocuVela-Setup-{version}.exe"
     if not installer.is_file():
         raise SystemExit(f"Inno Setup completed without producing {installer}")
     print(f"Installer complete: {installer}")
@@ -363,13 +373,13 @@ def main() -> None:
     version = read_app_version()
 
     if os.name != "nt":
-        raise SystemExit("The DocuNest Windows build/installer script must run on Windows.")
+        raise SystemExit("The DocuVela Windows build/installer script must run on Windows.")
     if sys.version_info < (3, 11):
-        raise SystemExit("DocuNest packaging requires Python 3.11 or newer.")
+        raise SystemExit("DocuVela packaging requires Python 3.11 or newer.")
     if not args.installer_only:
         if PyInstaller is None:
             raise SystemExit(
-                "PyInstaller is missing from this environment. Activate the DocuNest build environment and retry."
+                "PyInstaller is missing from this environment. Activate the DocuVela build environment and retry."
             )
         try:
             pyinstaller_major = int(PyInstaller.__version__.split(".", 1)[0])
@@ -377,12 +387,13 @@ def main() -> None:
             pyinstaller_major = 0
         if pyinstaller_major < 6:
             raise SystemExit(
-                "DocuNest's onedir layout requires PyInstaller 6 or newer. "
+                "DocuVela's onedir layout requires PyInstaller 6 or newer. "
                 "Upgrade PyInstaller in the build environment and retry."
             )
     if args.installer and find_inno_compiler() is None:
         raise SystemExit(
-            "Inno Setup 6 (ISCC.exe) is required for --installer. Install it or add ISCC.exe to PATH."
+            "Inno Setup 7 (or 6) (ISCC.exe) is required for --installer. "
+            "Install it, add ISCC.exe to PATH, or set INNO_SETUP_HOME."
         )
     if not args.installer_only and not ENTRY_POINT.is_file():
         raise SystemExit(f"Entry point not found: {ENTRY_POINT}")
@@ -461,8 +472,8 @@ def main() -> None:
     print("llama-cpp-python: using the active environment; no reinstall is performed.")
     print("Package collection: targeted; collect_all() is not used.")
     if args.clean_build:
-        print("Clean build preserves unrelated/user folders under dist; DocuNest never searches them for models.")
-    print("Output layout: dist/DocuNest/DocuNest.exe + dist/DocuNest/_internal/.")
+        print("Clean build preserves unrelated/user folders under dist; DocuVela never searches them for models.")
+    print("Output layout: dist/DocuVela/DocuVela.exe + dist/DocuVela/_internal/.")
     print("Writable models, Knowledge data, settings, logs and temp are stored under APP_DATA_DIR.")
     print("Runtime packaging: onedir (no per-launch PyInstaller _MEI extraction).")
     if args.debug_console:

@@ -4,12 +4,12 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark light">
-  <title>DocuNest — Local Document Workspace</title>
+  <title>DocuVela — Local Document Workspace</title>
   <meta name="theme-color" content="#24104d">
-  <link rel="icon" type="image/x-icon" href="/static/icons/docunest.ico?v=1">
-  <link rel="icon" type="image/png" sizes="48x48" href="/static/icons/docunest-48.png?v=1">
-  <link rel="apple-touch-icon" href="/static/icons/docunest-128.png?v=1">
-  <link rel="stylesheet" href="/static/style.css?v=67">
+  <link rel="icon" type="image/x-icon" href="/static/icons/docuvela.ico?v=1">
+  <link rel="icon" type="image/png" sizes="48x48" href="/static/icons/docuvela-48.png?v=1">
+  <link rel="apple-touch-icon" href="/static/icons/docuvela-128.png?v=1">
+  <link rel="stylesheet" href="/static/style.css?v=74">
 
   <script>
     window.MathJax = {
@@ -31,29 +31,30 @@
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/highlight.js@11.11.1/styles/github-dark.min.css">
   <script defer src="https://cdn.jsdelivr.net/npm/highlight.js@11.11.1/lib/highlight.min.js"></script>
   <!-- Ordered classic-script feature modules share the legacy app scope; bootstrap loads last. -->
-  <script defer src="/static/js/app-operations.js?v=3"></script>
+  <script defer src="/static/js/app-operations.js?v=4"></script>
   <script defer src="/static/js/app-knowledge-library-sync.js?v=1"></script>
-  <script defer src="/static/js/app-state.js?v=8"></script>
+  <script defer src="/static/js/app-state.js?v=11"></script>
   <script defer src="/static/js/app-markdown.js?v=3"></script>
-  <script defer src="/static/js/app-messages.js?v=5"></script>
-  <script defer src="/static/js/app-library.js?v=2"></script>
-  <script defer src="/static/js/app-chat.js?v=4"></script>
-  <script defer src="/static/js/app-knowledge-tree.js?v=12"></script>
-  <script defer src="/static/js/app-knowledge-ingestion.js?v=14"></script>
+  <script defer src="/static/js/app-messages.js?v=11"></script>
+  <script defer src="/static/js/app-library.js?v=4"></script>
+  <script defer src="/static/js/app-chat.js?v=10"></script>
+  <script defer src="/static/js/app-knowledge-tree.js?v=16"></script>
+  <script defer src="/static/js/app-knowledge-ingestion.js?v=17"></script>
   <script defer src="/static/js/app-knowledge-registry.js?v=3"></script>
-  <script defer src="/static/js/app-knowledge-events.js?v=3"></script>
-  <script defer src="/static/js/app-model.js?v=4"></script>
-  <script defer src="/static/js/app-bootstrap.js?v=3"></script>
+  <script defer src="/static/js/app-knowledge-events.js?v=4"></script>
+  <script defer src="/static/js/app-model.js?v=8"></script>
+  <script defer src="/static/js/app-chat-attachments.js?v=5"></script>
+  <script defer src="/static/js/app-bootstrap.js?v=5"></script>
 </head>
 <body>
   <div id="app-toast" class="app-toast" role="status" aria-live="polite" hidden></div>
   <div class="app-shell">
     <header class="topbar">
       <div class="brand">
-        <img class="brand-mark" src="/static/icons/docunest-48.png?v=1" alt="" aria-hidden="true">
+        <img class="brand-mark" src="/static/icons/docuvela-48.png?v=1" alt="" aria-hidden="true">
         <div class="brand-details">
           <div>
-            <div class="brand-title">Docu<span class="brand-title-accent">Nest</span></div>
+            <div class="brand-title">Docu<span class="brand-title-accent">Vela</span></div>
             <div id="model-status" class="brand-subtitle">Connecting to local server…</div>
           </div>
           <div class="model-actions">
@@ -167,6 +168,18 @@
               </div>
             </div>
           </div>
+          <div class="knowledge-card knowledge-plagiarism-card">
+            <div class="knowledge-plagiarism-heading">
+              <h3>Semantic Plagiarism Check</h3>
+              <label class="setting-check"><input id="chat-use-plagiarism" type="checkbox"> Enable</label>
+            </div>
+            <p class="knowledge-import-help">Compare every chunk in the enabled documents using their existing vectors. At least two enabled documents are required. The check runs when you send a chat message.</p>
+            <div class="knowledge-plagiarism-fields">
+              <label class="setting-field" title="Maximum cosine distance accepted as a candidate. Lower values require closer semantic matches.">Maximum cosine distance<input id="chat-plagiarism-max-distance" type="number" min="0" max="2" step="0.01" value="0.20"></label>
+              <label class="setting-field" title="Minimum symmetric reranker score required after both chunk directions are scored. Ignored when reranking is disabled or unavailable.">Minimum reranker score<input id="chat-plagiarism-min-score" type="number" min="-100" max="100" step="0.01" value="0.00"></label>
+            </div>
+            <div id="knowledge-plagiarism-help" class="setting-note" role="status" aria-live="polite">Select at least two enabled documents to use this option.</div>
+          </div>
           <div class="knowledge-card knowledge-import-card">
             <h3>Selected files</h3>
             <p class="knowledge-import-help">Add PDFs, TXT files or folders. You can also drag PDF/TXT files directly into the table. Dropped files are copied into the application's imports folder; originals stay untouched.</p>
@@ -188,8 +201,8 @@
               </table>
             </div>
             <div class="knowledge-embedding-settings">
-              <label class="setting-field">Chunk size (characters)<input id="knowledge-chunk-size" type="number" min="1" max="10000" step="1" value="1500"></label>
-              <label class="setting-field">Overlap (characters)<input id="knowledge-chunk-overlap" type="number" min="0" max="9999" step="1" value="150"></label>
+              <label class="setting-field">Snippet size (characters, max 5,000)<input id="knowledge-chunk-size" type="number" min="1" max="5000" step="1" value="2000"></label>
+              <label class="setting-field">Overlap (characters)<input id="knowledge-chunk-overlap" type="number" min="0" max="4999" step="1" value="200"></label>
             </div>
             <div class="knowledge-mode-actions">
               <button id="run-parse-embed" class="load-model-button" type="button" disabled>PARSE AND EMBED</button>
@@ -395,6 +408,24 @@
     </form>
   </dialog>
 
+  <dialog id="chat-attachment-decision" class="chat-attachment-dialog" aria-labelledby="chat-attachment-dialog-title">
+    <div class="chat-attachment-dialog-panel">
+      <header class="knowledge-modal-header">
+        <div>
+          <div class="settings-eyebrow">TEMPORARY CHAT ATTACHMENT</div>
+          <h2 id="chat-attachment-dialog-title">Document does not fit in the remaining context</h2>
+          <p id="chat-attachment-decision-details"></p>
+        </div>
+      </header>
+      <p class="chat-attachment-decision-help">The document is saved only for this chat and is not sent to the model until you choose how to use it.</p>
+      <footer class="chat-attachment-dialog-actions">
+        <button id="chat-attachment-open-settings" class="secondary-button" type="button">Open model settings</button>
+        <button id="chat-attachment-embed" class="query-review-submit" type="button">Embed temporarily</button>
+        <button id="chat-attachment-cancel" class="secondary-button" type="button">Close</button>
+      </footer>
+    </div>
+  </dialog>
+
   <dialog id="query-review-dialog" class="query-review-dialog">
     <div class="query-review-modal">
       <header class="knowledge-modal-header">
@@ -489,6 +520,10 @@
         </div>
 
         <footer class="composer-wrap">
+          <div id="chat-attachments" class="chat-attachments" hidden aria-label="Temporary chat attachments"></div>
+          <div id="chat-attachment-drop-hint" class="chat-attachment-drop-hint">
+            Drop one PDF or TXT anywhere in the chat to attach it temporarily.
+          </div>
           <form id="chat-form" class="composer">
             <textarea id="message-input" rows="1" placeholder="Message your local model… (Enter to send, Shift+Enter for a new line)" autocomplete="off"></textarea>
             <button id="send-button" class="send-button" type="submit" aria-label="Send message">
@@ -540,7 +575,7 @@
             <div class="system-prompt-label-row">
               <label for="model-system-prompt">System prompt (current chat session)</label>
               <button id="reset-system-prompt" class="icon-button system-prompt-reset-button" type="button"
-                aria-label="Restore template system prompt" title="Discard this chat's prompt edit and restore the template prompt">
+                aria-label="Restore default system prompt" title="Discard this chat's prompt edit and restore the default for the current Knowledge mode">
                 <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor"
                   stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <path d="M3 6h18M8 6V4h8v2m3 0-.8 14H5.8L5 6m4 4v6m6-6v6" />
@@ -548,7 +583,7 @@
               </button>
             </div>
             <textarea id="model-system-prompt" rows="4" maxlength="20000"
-              placeholder="Edit or clear this chat’s prompt. Your edit remains active across Knowledge toggles until another model is loaded."></textarea>
+              placeholder="Edit or clear this chat’s prompt. Use the recycle button to restore the default for the current Knowledge mode."></textarea>
           </div>
           <div id="system-prompt-status" class="system-prompt-status" role="status" aria-live="polite">Empty — no template system prompt</div>
           <div id="setup-model-size" class="setup-model-size"></div>

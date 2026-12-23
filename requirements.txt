@@ -15,6 +15,8 @@ diskcache
 
 # for exe compiling need install INNO and  set "PATH=%PATH%;c:\Program Files\Inno Setup 7"
 
-# download
+# llama for cuda download
 # https://github.com/JamePeng/llama-cpp-python/releases/download/v0.4.10-cu128-win-20261205/llama_cpp_python-0.4.10+cu128-cp312-cp312-win_amd64.whl
 # python -m pip install llama_cpp_python-0.4.10+cu128-cp312-cp312-win_amd64.whl --force-reinstall --no-deps
+
+# llama for vulkan ask developer

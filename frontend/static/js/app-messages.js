@@ -16,7 +16,7 @@
  * @param {Object} [options] - Optional configuration values.
  * @returns {*} Result of the operation.
  */
-function addMessage(role, initialText = '', index = null, {pending = false, sources = [], sourceInfo = null, stats = null, thinking = ''} = {}) {
+function addMessage(role, initialText = '', index = null, {pending = false, sources = [], sourceInfo = null, stats = null, thinking = '', plagiarismFindings = null} = {}) {
   welcomeElement.hidden = true;
   const row = document.createElement('article');
   row.className = `message-row ${role}`;
@@ -107,10 +107,14 @@ function addMessage(role, initialText = '', index = null, {pending = false, sour
   const message = {
     row, body, content, statsElement, thinkingElement, thinkingContent,
     text: initialText, thinkingText: String(thinking || ''), role,
-    index: Number(row.dataset.messageIndex), pending, sources: sources || [], sourceInfo, stats: null
+    index: Number(row.dataset.messageIndex), pending, sources: sources || [], sourceInfo, stats: null,
+    plagiarismFindings: null, plagiarismElement: null
   };
   row._message = message;
   if (role === 'assistant' && stats) setMessageStats(message, stats);
+  if (role === 'assistant' && plagiarismFindings) {
+    setMessagePlagiarismFindings(message, plagiarismFindings);
+  }
   if (role === 'assistant' && message.thinkingText) {
     updateMessageThinking(message, message.thinkingText, true);
   }
@@ -228,6 +232,309 @@ function setMessageSources(message, sources, sourceInfo = null) {
   syncMessageActionVisibility(message);
   const button = message.row.querySelector('[data-message-action="sources"]');
   if (button) button.title = `View ${message.sources.length} retrieved snippet${message.sources.length === 1 ? '' : 's'}`;
+}
+
+/**
+ * Formats source metadata for a semantic-similarity result.
+ *
+ * @param {Object|null} source - Source passage metadata.
+ * @returns {string} Readable source location.
+ */
+function formatPlagiarismSourceLocation(source) {
+  const parts = [String(source?.source || 'Unknown document')];
+  if (source?.page_start !== null && source?.page_start !== undefined) {
+    parts.push(source.page_end && source.page_end !== source.page_start
+      ? `pages ${source.page_start}–${source.page_end}` : `page ${source.page_start}`);
+  }
+  if (source?.chunk_index !== null && source?.chunk_index !== undefined) {
+    parts.push(`chunk ${Number(source.chunk_index) + 1}`);
+  }
+  if (source?.char_start !== null && source?.char_start !== undefined
+      && source?.char_end !== null && source?.char_end !== undefined
+      && Number.isFinite(Number(source.char_start)) && Number.isFinite(Number(source.char_end))) {
+    parts.push(`chars ${Number(source.char_start)}–${Number(source.char_end)}`);
+  }
+  return parts.join(' · ');
+}
+
+/**
+ * Formats pair-level ranking metadata consistently in the UI and clipboard output.
+ *
+ * @param {Object} pair - Similarity pair.
+ * @param {number} index - Zero-based pair position.
+ * @returns {string} Pair heading and available ranking metrics.
+ */
+function plagiarismPairMetadata(pair, index) {
+  const metadata = [`Pair ${Number(pair?.rank) > 0 ? Number(pair.rank) : index + 1}`];
+  if (Number.isInteger(Number(pair?.embedder_rank)) && Number(pair.embedder_rank) > 0) {
+    metadata.push(`Embedder #${Number(pair.embedder_rank)}`);
+  }
+  if (Number.isInteger(Number(pair?.reranker_rank)) && Number(pair.reranker_rank) > 0) {
+    metadata.push(`Reranker #${Number(pair.reranker_rank)}`);
+  }
+  for (const [key, label] of [
+    ['cosine_distance', 'cosine distance'],
+    ['cosine_similarity', 'similarity'],
+    ['reranker_score', 'reranker score']
+  ]) {
+    const value = pair?.[key];
+    if (value !== null && value !== undefined && Number.isFinite(Number(value))) {
+      metadata.push(`${label} ${Number(value).toFixed(3)}`);
+    }
+  }
+  return metadata.join(' · ');
+}
+
+/**
+ * Creates plain sequential text for one matching pair (not a table or Markdown table).
+ *
+ * @param {Object} pair - Similarity pair.
+ * @param {number} index - Zero-based pair position.
+ * @returns {string} Copy-ready pair text.
+ */
+function plagiarismPairTextForClipboard(pair, index) {
+  const document1 = pair?.document_1 || {};
+  const document2 = pair?.document_2 || {};
+  return [
+    plagiarismPairMetadata(pair, index),
+    `Document 1: ${formatPlagiarismSourceLocation(document1)}`,
+    String(document1.text || ''),
+    '',
+    `Document 2: ${formatPlagiarismSourceLocation(document2)}`,
+    String(document2.text || '')
+  ].join('\n');
+}
+
+/**
+ * Returns the optional reranker fallback note used by the UI and copy output.
+ *
+ * @param {Object} result - Plagiarism comparison result.
+ * @returns {string} Empty when no note is required.
+ */
+function plagiarismScoreNote(result) {
+  if (result?.reranker_state === 'not_loaded') {
+    return 'The reranker was requested but is unavailable. Pairs were ranked by cosine distance; the minimum reranker score was not applied.';
+  }
+  if (result?.reranker_state === 'failed_cosine_fallback') {
+    return 'The reranker could not score these pairs. The comparison completed using cosine distance instead; the minimum reranker score was not applied.';
+  }
+  return '';
+}
+
+/**
+ * Formats the complete plagiarism result as ordinary sequential text for copying.
+ *
+ * @param {Object} result - Plagiarism comparison result.
+ * @returns {string} Complete copy-ready result.
+ */
+function plagiarismResultTextForClipboard(result) {
+  const pairs = Array.isArray(result?.pairs) ? result.pairs : [];
+  const summary = `${pairs.length} matching passage pair${pairs.length === 1 ? '' : 's'} · compared ${Number(result?.selected_document_count || 0)} enabled documents`;
+  const blocks = [
+    'The following very similar sources of text were found.',
+    summary,
+    plagiarismScoreNote(result),
+    pairs.map((pair, index) => plagiarismPairTextForClipboard(pair, index))
+      .join('\n\n' + '─'.repeat(56) + '\n\n')
+  ];
+  return blocks.filter(Boolean).join('\n\n');
+}
+
+/**
+ * Adds safe clipboard behavior to a plagiarism copy button.
+ *
+ * @param {HTMLButtonElement} button - Button receiving the click handler.
+ * @param {() => string} getText - Returns the content to copy.
+ * @returns {void}
+ */
+function wirePlagiarismCopyButton(button, getText) {
+  button.addEventListener('click', async event => {
+    event.preventDefault();
+    event.stopPropagation();
+    try {
+      await copyTextToClipboard(getText());
+      showCopiedFeedback(button);
+    } catch (error) {
+      console.warn('Could not copy plagiarism comparison result:', error);
+      if (typeof showAppToast === 'function') showAppToast('Could not copy the plagiarism result.');
+    }
+  });
+}
+
+/**
+ * Adds safe inline highlights for matching phrase ranges returned by the backend.
+ *
+ * @param {HTMLElement} element - Passage container.
+ * @param {string} rawText - Original unmodified passage text.
+ * @param {Array<{start: number, end: number}>} ranges - Character ranges to highlight.
+ * @returns {number} Number of highlighted phrases.
+ */
+function renderPlagiarismPhraseHighlights(element, rawText, ranges) {
+  const text = String(rawText || '');
+  const validRanges = (Array.isArray(ranges) ? ranges : [])
+    .map(range => ({
+      start: Number(range?.start),
+      end: Number(range?.end),
+    }))
+    .filter(range => Number.isInteger(range.start)
+      && Number.isInteger(range.end)
+      && range.start >= 0
+      && range.end > range.start
+      && range.end <= text.length)
+    .sort((left, right) => left.start - right.start || left.end - right.end);
+
+  let cursor = 0;
+  let highlightedCount = 0;
+  for (const range of validRanges) {
+    if (range.start < cursor) continue;
+    if (range.start > cursor) {
+      element.appendChild(document.createTextNode(text.slice(cursor, range.start)));
+    }
+    const mark = document.createElement('mark');
+    mark.className = 'message-plagiarism-match';
+    mark.textContent = text.slice(range.start, range.end);
+    mark.title = 'Matching phrase (at least five consecutive words)';
+    element.appendChild(mark);
+    cursor = range.end;
+    highlightedCount += 1;
+  }
+  if (cursor < text.length || highlightedCount === 0) {
+    element.appendChild(document.createTextNode(text.slice(cursor)));
+  }
+  return highlightedCount;
+}
+
+/**
+ * Renders UI-generated semantic similarity findings above the assistant response.
+ * The result panel mirrors the Thinking disclosure and starts collapsed.
+ *
+ * @param {Object} message - Assistant message record being processed.
+ * @param {Object|null} findings - Pairwise semantic comparison results.
+ * @returns {void}
+ */
+function setMessagePlagiarismFindings(message, findings) {
+  if (!message?.body) return;
+  message.plagiarismFindings = findings && typeof findings === 'object' ? findings : null;
+  if (message.plagiarismElement) {
+    message.plagiarismElement.remove();
+    message.plagiarismElement = null;
+  }
+  if (!message.plagiarismFindings) return;
+
+  const result = message.plagiarismFindings;
+  const state = String(result.state || '');
+  if (!['matches_found', 'no_matches', 'requires_two_documents', 'no_indexed_chunks'].includes(state)) return;
+
+  const section = document.createElement('details');
+  section.className = 'message-thinking message-plagiarism-findings';
+  section.open = false;
+
+  const summary = document.createElement('summary');
+  summary.setAttribute('aria-label', 'Expand or collapse plagiarism comparison results');
+  const title = document.createElement('span');
+  title.className = 'message-plagiarism-title';
+  if (state === 'matches_found') {
+    title.textContent = 'The following very similar sources of text were found.';
+  } else if (state === 'requires_two_documents') {
+    title.textContent = 'Plagiarism Check requires at least two enabled documents.';
+  } else if (state === 'no_indexed_chunks') {
+    title.textContent = 'Plagiarism Check could not find two documents with ready indexed chunks.';
+  } else {
+    title.textContent = 'No very similar sources of text were found within the configured thresholds.';
+  }
+  summary.appendChild(title);
+
+  const pairs = Array.isArray(result.pairs) ? result.pairs : [];
+  if (state === 'matches_found') {
+    const count = document.createElement('span');
+    count.className = 'message-plagiarism-summary';
+    count.textContent = `${pairs.length} matching passage pair${pairs.length === 1 ? '' : 's'} · compared ${Number(result.selected_document_count || 0)} enabled documents`;
+    summary.appendChild(count);
+  }
+  section.appendChild(summary);
+
+  const content = document.createElement('div');
+  content.className = 'message-thinking-content message-plagiarism-content';
+
+  const scoreNote = plagiarismScoreNote(result);
+  if (scoreNote) {
+    const note = document.createElement('p');
+    note.className = 'message-plagiarism-score-note';
+    note.textContent = scoreNote;
+    content.appendChild(note);
+  }
+
+  if (pairs.length) {
+    const hasPhraseHighlights = pairs.some(pair => {
+      const ranges = pair?.phrase_highlights || {};
+      return (Array.isArray(ranges.document_1) && ranges.document_1.length > 0)
+        || (Array.isArray(ranges.document_2) && ranges.document_2.length > 0);
+    });
+    if (hasPhraseHighlights) {
+      const highlightNote = document.createElement('p');
+      highlightNote.className = 'message-plagiarism-score-note message-plagiarism-highlight-note';
+      highlightNote.textContent = 'Matching phrases of at least five consecutive words are highlighted.';
+      content.appendChild(highlightNote);
+    }
+
+    const actions = document.createElement('div');
+    actions.className = 'message-plagiarism-actions';
+    const copyAllButton = document.createElement('button');
+    copyAllButton.type = 'button';
+    copyAllButton.className = 'secondary-button message-plagiarism-copy-button';
+    copyAllButton.textContent = 'Copy whole result';
+    copyAllButton.title = 'Copy all matching passage pairs as plain text';
+    copyAllButton.setAttribute('aria-label', 'Copy whole plagiarism comparison result');
+    wirePlagiarismCopyButton(copyAllButton, () => plagiarismResultTextForClipboard(result));
+    actions.appendChild(copyAllButton);
+    content.appendChild(actions);
+
+    pairs.forEach((pair, index) => {
+      const group = document.createElement('div');
+      group.className = 'message-plagiarism-pair';
+
+      const header = document.createElement('div');
+      header.className = 'message-plagiarism-pair-header';
+      const heading = document.createElement('div');
+      heading.className = 'message-plagiarism-pair-heading';
+      heading.textContent = plagiarismPairMetadata(pair, index);
+
+      const copyPairButton = document.createElement('button');
+      copyPairButton.type = 'button';
+      copyPairButton.className = 'secondary-button message-plagiarism-copy-button';
+      copyPairButton.textContent = 'Copy pair';
+      copyPairButton.title = `Copy pair ${index + 1} as plain text`;
+      copyPairButton.setAttribute('aria-label', `Copy pair ${index + 1}`);
+      wirePlagiarismCopyButton(copyPairButton, () => plagiarismPairTextForClipboard(pair, index));
+      header.append(heading, copyPairButton);
+      group.appendChild(header);
+
+      const sources = document.createElement('div');
+      sources.className = 'message-plagiarism-pair-sources';
+      const phraseHighlights = pair.phrase_highlights || {};
+      [
+        {source: pair.document_1, ranges: phraseHighlights.document_1},
+        {source: pair.document_2, ranges: phraseHighlights.document_2},
+      ].forEach(({source, ranges}) => {
+        const side = document.createElement('div');
+        side.className = 'message-plagiarism-side';
+        const sourceLabel = document.createElement('div');
+        sourceLabel.className = 'message-plagiarism-source';
+        sourceLabel.textContent = formatPlagiarismSourceLocation(source);
+        const passage = document.createElement('div');
+        passage.className = 'message-plagiarism-text';
+        renderPlagiarismPhraseHighlights(passage, source?.text || '', ranges);
+        side.append(sourceLabel, passage);
+        sources.appendChild(side);
+      });
+      group.appendChild(sources);
+      content.appendChild(group);
+    });
+  }
+
+  section.appendChild(content);
+  message.body.insertBefore(section, message.body.firstChild);
+  message.plagiarismElement = section;
 }
 
 /**

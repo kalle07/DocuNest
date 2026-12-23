@@ -113,7 +113,13 @@ for (const knowledgeTreeTarget of knowledgeTreeTargets) {
           const fallbackDeletedTopicIds = flattenKnowledgeTopics([topic]).map(item => item.id);
           const deletedTopicIdSet = new Set(deleteResult.deleted_topic_ids || fallbackDeletedTopicIds);
           await refreshKnowledgeAfterTopicDeletion(libraryId, deletedTopicIdSet, view);
-          knowledgeJobStatus.textContent = `Deleted topic "${topic.name}".`;
+          const cleanupErrors = Array.isArray(deleteResult.vector_cleanup_errors)
+            ? deleteResult.vector_cleanup_errors : [];
+          const cleanupWarning = deleteResult.vector_cleanup_error
+            || (cleanupErrors.length ? cleanupErrors.join('; ') : '');
+          knowledgeJobStatus.textContent = cleanupWarning
+            ? `WARNING: Topic deleted, but vector cleanup failed; stale vector rows may remain: ${cleanupWarning}`
+            : `Deleted topic "${topic.name}".`;
         }
       } else if (action === 'delete-document') {
         const documentId = button.dataset.documentId;
@@ -170,8 +176,12 @@ for (const knowledgeTreeTarget of knowledgeTreeTargets) {
             : result.removed_from_root
               ? 'Root placement removed. Topic references and embeddings were preserved.'
               : 'File removed from this topic only. Other topic references and embeddings were preserved.';
-        if (result.vector_cleanup_error) {
-          knowledgeJobDetails.textContent = `Vector cleanup pending: ${result.vector_cleanup_error}`;
+        const vectorCleanupErrors = Array.isArray(result.vector_cleanup_errors)
+          ? result.vector_cleanup_errors : [];
+        const vectorCleanupMessage = result.vector_cleanup_error
+          || (vectorCleanupErrors.length ? vectorCleanupErrors.join('; ') : '');
+        if (vectorCleanupMessage) {
+          knowledgeJobDetails.textContent = `WARNING: Vector cleanup failed. The document was removed from the library, but stale vector rows may remain. ${vectorCleanupMessage}`;
         }
       }
     } catch (error) {

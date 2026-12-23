@@ -385,3 +385,117 @@ button { cursor: pointer; }
 .app-toast[hidden] {
   display: none;
 }
+
+/* Chat-owned temporary PDF/TXT attachments. */
+.chat-attachments {
+  max-width: 900px;
+  margin: 0 auto 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.chat-attachments[hidden] { display: none; }
+.chat-attachment-item {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  background: var(--panel-soft);
+}
+.chat-attachment-file-icon {
+  flex: 0 0 34px;
+  width: 34px;
+  height: 34px;
+  display: grid;
+  place-items: center;
+  border-radius: 8px;
+  color: #e8eaff;
+  background: #373d61;
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: .04em;
+}
+.chat-attachment-details { flex: 1 1 auto; min-width: 0; }
+.chat-attachment-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; font-weight: 650; }
+.chat-attachment-description { margin-top: 2px; color: var(--muted); font-size: 10px; }
+.chat-attachment-lifetime { margin-top: 3px; color: var(--muted); font-size: 10px; line-height: 1.35; }
+.chat-attachment-state { flex: 0 0 auto; padding: 4px 7px; border-radius: 999px; font-size: 10px; font-weight: 650; white-space: nowrap; }
+.chat-attachment-state--pinned { color: #c9f3d9; background: rgba(57, 133, 87, .20); }
+.chat-attachment-state--embedded { color: #d3ddff; background: rgba(91, 112, 193, .22); }
+.chat-attachment-state--pending { color: #f0dfb8; background: rgba(164, 123, 51, .20); }
+.chat-attachment-action, .chat-attachment-remove {
+  flex: 0 0 auto;
+  padding: 5px 8px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  color: var(--text);
+  background: var(--panel);
+  font-size: 10px;
+}
+.chat-attachment-action:hover, .chat-attachment-remove:hover { background: var(--panel-hover); }
+.chat-attachment-remove { padding: 3px 8px; color: var(--muted); font-size: 15px; line-height: 1; }
+.chat-file-drop-active { outline: 2px dashed #8290ed; outline-offset: -9px; }
+.composer-wrap.chat-file-drop-active { outline-offset: -5px; background: rgba(65, 77, 132, .18); }
+.chat-attachment-dialog {
+  width: min(520px, calc(100vw - 28px));
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 15px;
+  color: var(--text);
+  background: var(--panel);
+  box-shadow: 0 24px 80px rgba(0, 0, 0, .55);
+}
+.chat-attachment-dialog::backdrop { background: rgba(5, 7, 12, .72); backdrop-filter: blur(3px); }
+.chat-attachment-dialog-panel { padding: 21px; }
+.chat-attachment-dialog-panel .knowledge-modal-header { margin-bottom: 12px; }
+.chat-attachment-dialog-panel h2 { margin: 5px 0 8px; font-size: 19px; line-height: 1.3; }
+.chat-attachment-dialog-panel p { color: var(--muted); font-size: 12px; line-height: 1.55; }
+.chat-attachment-decision-help { padding: 10px 12px; border: 1px solid var(--border); border-radius: 9px; background: var(--panel-soft); }
+.chat-attachment-dialog-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 18px; }
+@media (max-width: 620px) {
+  .chat-attachment-item { gap: 6px; flex-wrap: wrap; }
+  .chat-attachment-details { min-width: calc(100% - 55px); }
+  .chat-attachment-state { margin-left: 40px; }
+  .chat-attachment-dialog-panel { padding: 16px; }
+  .chat-attachment-dialog-actions > button { flex: 1 1 100%; }
+}
+
+
+.chat-attachment-drop-hint {
+  margin: 0 0 7px;
+  padding: 0 4px;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.35;
+}
+.chat-attachment-drop-hint:empty { display: none; }
+
+
+/* Semantic similarity findings use the same collapsed disclosure style as Thinking. */
+.message-plagiarism-findings { margin: 0 0 8px; }
+.message-plagiarism-findings[open] { width: min(100%, 760px); max-width: 100%; }
+.message-plagiarism-findings summary { flex-wrap: wrap; row-gap: 3px; }
+.message-plagiarism-title { color: inherit; font-size: 12px; font-weight: 700; }
+.message-plagiarism-summary { margin: 0; color: #aeb7d5; font-size: 10px; font-weight: 500; }
+.message-plagiarism-content { max-height: min(55vh, 560px); }
+.message-plagiarism-actions { display: flex; justify-content: flex-end; margin-bottom: 7px; }
+.message-plagiarism-copy-button { flex: 0 0 auto; padding: 6px 9px; font-size: 10px; }
+.message-plagiarism-copy-button.is-copied { color: #bde8c8; border-color: #527d5d; }
+.message-plagiarism-pair { display: block; padding: 9px 0; border-top: 1px solid var(--border); }
+.message-plagiarism-pair:first-of-type { border-top: 0; }
+.message-plagiarism-pair-header { display: flex; align-items: center; justify-content: space-between; gap: 9px; margin-bottom: 7px; }
+.message-plagiarism-pair-heading { min-width: 0; color: var(--muted); font-size: 10px; font-weight: 700; overflow-wrap: anywhere; }
+.message-plagiarism-pair-sources { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; }
+.message-plagiarism-side { min-width: 0; padding: 8px; border: 1px solid var(--border); border-radius: 7px; background: var(--panel-soft); }
+.message-plagiarism-source { margin-bottom: 5px; color: var(--muted); font-size: 9px; font-weight: 650; overflow-wrap: anywhere; }
+.message-plagiarism-text { color: var(--text); font-size: 10px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+.message-plagiarism-text mark.message-plagiarism-match { color: inherit; background: rgba(91, 178, 119, .28); border-bottom: 2px solid rgba(75, 166, 105, .78); border-radius: 2px; padding: 0 1px; box-decoration-break: clone; -webkit-box-decoration-break: clone; }
+.message-plagiarism-score-note { margin: 0 0 8px; color: var(--muted); font-size: 10px; }
+@media (max-width: 620px) {
+  .message-plagiarism-pair-sources { grid-template-columns: minmax(0, 1fr); }
+  .message-plagiarism-pair-header { align-items: flex-start; }
+  .message-plagiarism-copy-button { padding: 6px 8px; }
+}

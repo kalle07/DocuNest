@@ -37,10 +37,27 @@
    */
   async function readJsonResponse(response) {
     let payload;
+    let rawBody = '';
+    const diagnosticResponse = typeof response.clone === 'function' ? response.clone() : null;
     try {
       payload = await response.json();
     } catch {
-      throw new Error(`The operation API returned invalid JSON (${response.status}).`);
+      if (diagnosticResponse) {
+        try { rawBody = (await diagnosticResponse.text()).trim().slice(0, 4000); } catch { /* use fallback */ }
+      }
+      const error = new Error(
+        `The operation API returned a non-JSON response (${response.status}).`
+      );
+      error.status = response.status;
+      error.diagnosticDetails = rawBody;
+      if (typeof appendAppLog === 'function') {
+        appendAppLog(
+          'API',
+          `ERROR: Operation API returned non-JSON HTTP ${response.status}. Raw response excerpt: ${rawBody || '(empty response)'}`,
+          true,
+        );
+      }
+      throw error;
     }
     if (!response.ok) {
       throw new Error(formatApiError(payload, response.status, `Operation API request failed (${response.status}).`));

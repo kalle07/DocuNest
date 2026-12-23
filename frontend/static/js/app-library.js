@@ -261,9 +261,32 @@ function renderChatLibrary(data = chatLibrary) {
  */
 async function readApiJson(response, fallbackMessage) {
   let payload = {};
-  try { payload = await response.json(); } catch (_) { /* use fallback */ }
+  let rawBody = '';
+  let jsonParsed = false;
+  const diagnosticResponse = typeof response.clone === 'function' ? response.clone() : null;
+  try {
+    payload = await response.json();
+    jsonParsed = true;
+  } catch (_) {
+    if (diagnosticResponse) {
+      try { rawBody = (await diagnosticResponse.text()).trim(); } catch (_) { /* retain the HTTP fallback */ }
+    }
+  }
+  if (!jsonParsed && response.ok) {
+    const error = new Error(`The server returned a non-JSON response (${response.status}).`);
+    error.status = response.status;
+    error.diagnosticDetails = rawBody.slice(0, 4000);
+    if (typeof appendAppLog === 'function') {
+      appendAppLog(
+        'API',
+        `ERROR: HTTP ${response.status} returned a non-JSON response. Raw response excerpt: ${error.diagnosticDetails || '(empty response)'}`,
+        true,
+      );
+    }
+    throw error;
+  }
   if (!response.ok) {
-    const detail = payload.detail;
+    const detail = payload?.detail;
     const validationMessage = Array.isArray(detail) && detail.length
       ? detail.map(item => {
         const location = Array.isArray(item?.loc) ? item.loc.join('.') : 'request';
@@ -276,6 +299,16 @@ async function readApiJson(response, fallbackMessage) {
     const error = new Error(message);
     error.status = response.status;
     error.payload = payload;
+    if (rawBody) {
+      error.diagnosticDetails = rawBody.slice(0, 4000);
+      if (typeof appendAppLog === 'function') {
+        appendAppLog(
+          'API',
+          `WARNING: HTTP ${response.status} returned a non-JSON response. Raw response excerpt: ${error.diagnosticDetails}`,
+          response.status >= 500,
+        );
+      }
+    }
     throw error;
   }
   return payload;
@@ -320,7 +353,7 @@ async function initializeChatLibrary() {
   }
 
   sessionId = active.id;
-  localStorage.setItem(sessionStorageKey, sessionId);
+  writeBrowserStorage(sessionStorageKey, sessionId);
   renderChatLibrary(chatLibrary);
   await restoreHistory({clear: true});
   await refreshContextStats();
@@ -370,9 +403,12 @@ async function activateChat(chatId) {
     // active session changes and the effective prompt preview is recomputed.
     await persistSystemPrompt();
     sessionId = chatId;
-    localStorage.setItem(sessionStorageKey, sessionId);
+    writeBrowserStorage(sessionStorageKey, sessionId);
     await restoreHistory({clear: true});
     await refreshContextStats();
+    if (typeof refreshChatAttachment === 'function') {
+      await refreshChatAttachment();
+    }
     try {
       await loadKnowledgeChatState();
     } catch (error) {

@@ -15,6 +15,7 @@
  */
 async function initialize() {
   let nativeInboxPollingStarted = false;
+  reportBrowserStorageUnavailable();
   // Restore the browser's conversation independently of model availability.
   // Server-side session messages survive model unload/reload operations.
   setModelStatus('unloaded');
@@ -27,11 +28,7 @@ async function initialize() {
       const response = await fetchWithTimeout(
         `/api/status?session_id=${encodeURIComponent(sessionId)}`
       );
-      if (!response.ok) {
-        throw new Error(`Status request failed (${response.status}).`);
-      }
-
-      const status = await response.json();
+      const status = await readApiJson(response, `Status request failed (${response.status}).`);
       // Do not poll the native file-manager inbox until the backend has
       // answered its first status request successfully. This avoids recording
       // the normal server-start connection gap as a Knowledge warning.
@@ -49,6 +46,8 @@ async function initialize() {
         populateModelSetup(status.model_metadata, {showPanel: false});
         selectedModelPath = status.model_path;
         if (status.runtime_settings) applyRuntimeSettingsToPanel(status.runtime_settings);
+      } else if (status.model_metadata && status.model_path) {
+        syncLoadedMtpRuntimeStatus(status.model_metadata);
       }
       // A null report means a new load has started or no model has been
       // measured yet; clear stale recommendations from the previous load.

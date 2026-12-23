@@ -4,7 +4,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 $ProjectRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
-$HelperScript = Join-Path $ProjectRoot "tools\docunest_import.py"
+$HelperScript = Join-Path $ProjectRoot "tools\docuvela_import.py"
 
 if (-not $PythonExe) {
     $PythonCommand = Get-Command python -ErrorAction SilentlyContinue
@@ -28,12 +28,12 @@ if (-not (Test-Path -LiteralPath $PythonExe -PathType Leaf)) {
     throw "Python executable not found: $PythonExe"
 }
 if (-not (Test-Path -LiteralPath $HelperScript -PathType Leaf)) {
-    throw "DocuNest helper not found: $HelperScript"
+    throw "DocuVela helper not found: $HelperScript"
 }
 
 $SendTo = Join-Path $env:APPDATA "Microsoft\Windows\SendTo"
 New-Item -ItemType Directory -Force -Path $SendTo | Out-Null
-$Target = Join-Path $SendTo "DocuNest Import.cmd"
+$Target = Join-Path $SendTo "DocuVela Import.cmd"
 $QuotedPython = '"' + $PythonExe.Replace('"', '""') + '"'
 $QuotedHelper = '"' + $HelperScript.Replace('"', '""') + '"'
 $Contents = @(
@@ -42,11 +42,11 @@ $Contents = @(
     "$QuotedPython $QuotedHelper -- %*",
     "if errorlevel 1 (",
     "  echo.",
-    "  echo DocuNest import failed. See the message above.",
+    "  echo DocuVela import failed. See the message above.",
     "  pause",
     ")"
 ) -join "`r`n"
 [System.IO.File]::WriteAllText($Target, $Contents + "`r`n", [System.Text.Encoding]::ASCII)
 Write-Host "Installed: $Target"
-Write-Host "Select PDF/TXT files or folders in Explorer, then right-click > Send to > DocuNest Import."
-Write-Host "DocuNest must be running. Duplicate decisions are completed in its browser interface."
+Write-Host "Select PDF/TXT files or folders in Explorer, then right-click > Send to > DocuVela Import."
+Write-Host "DocuVela must be running. Duplicate decisions are completed in its browser interface."

@@ -2,7 +2,7 @@
 set -eu
 
 PROJECT_ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
-HELPER="$PROJECT_ROOT/tools/docunest_import.py"
+HELPER="$PROJECT_ROOT/tools/docuvela_import.py"
 PYTHON_COMMAND=${PYTHON:-python3}
 PYTHON_BIN=$(command -v "$PYTHON_COMMAND" || true)
 if [ -z "$PYTHON_BIN" ]; then
@@ -10,7 +10,7 @@ if [ -z "$PYTHON_BIN" ]; then
   exit 1
 fi
 if [ ! -f "$HELPER" ]; then
-  echo "DocuNest helper not found: $HELPER" >&2
+  echo "DocuVela helper not found: $HELPER" >&2
   exit 1
 fi
 
@@ -19,7 +19,7 @@ DOLPHIN_DIR="$HOME/.local/share/kio/servicemenus"
 mkdir -p "$NAUTILUS_DIR" "$DOLPHIN_DIR"
 
 # Nautilus passes selected local paths in NAUTILUS_SCRIPT_SELECTED_FILE_PATHS.
-NAUTILUS_SCRIPT="$NAUTILUS_DIR/Send to DocuNest"
+NAUTILUS_SCRIPT="$NAUTILUS_DIR/Send to DocuVela"
 cat > "$NAUTILUS_SCRIPT" <<EOF
 #!/bin/sh
 exec "$PYTHON_BIN" "$HELPER" --nautilus-env
@@ -27,7 +27,7 @@ EOF
 chmod +x "$NAUTILUS_SCRIPT"
 
 # Generate a KDE service menu with desktop-entry-safe quoting.
-"$PYTHON_BIN" - "$PYTHON_BIN" "$HELPER" "$DOLPHIN_DIR/docunest-import.desktop" <<'PY'
+"$PYTHON_BIN" - "$PYTHON_BIN" "$HELPER" "$DOLPHIN_DIR/docuvela-import.desktop" <<'PY'
 from pathlib import Path
 import sys
 
@@ -38,11 +38,11 @@ content = f'''[Desktop Entry]
 Type=Service
 MimeType=application/pdf;application/x-pdf;text/plain;inode/directory;
 X-KDE-ServiceTypes=KonqPopupMenu/Plugin
-Actions=SendToDocuNest;
+Actions=SendToDocuVela;
 X-KDE-Priority=TopLevel
 
-[Desktop Action SendToDocuNest]
-Name=Send to DocuNest
+[Desktop Action SendToDocuVela]
+Name=Send to DocuVela
 Icon=folder-saved-search
 Exec="{python}" "{helper}" -- %F
 '''
@@ -50,6 +50,6 @@ target.write_text(content, encoding="utf-8")
 PY
 
 printf 'Installed Nautilus script: %s\n' "$NAUTILUS_SCRIPT"
-printf 'Installed Dolphin service menu: %s\n' "$DOLPHIN_DIR/docunest-import.desktop"
-printf '%s\n' "Use right-click > Scripts > Send to DocuNest (Nautilus) or right-click > Actions > Send to DocuNest (Dolphin)."
-printf '%s\n' "DocuNest must be running; duplicate decisions are completed in its browser interface."
+printf 'Installed Dolphin service menu: %s\n' "$DOLPHIN_DIR/docuvela-import.desktop"
+printf '%s\n' "Use right-click > Scripts > Send to DocuVela (Nautilus) or right-click > Actions > Send to DocuVela (Dolphin)."
+printf '%s\n' "DocuVela must be running; duplicate decisions are completed in its browser interface."

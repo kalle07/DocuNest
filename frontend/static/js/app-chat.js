@@ -42,11 +42,9 @@ async function preflightChatRetrievalEmbedder(operation, chatId) {
     );
     if (stale || chatId !== sessionId) return {stale: true, checked: false};
     if (!response.ok) {
-      let detail = `Request failed (${response.status}).`;
-      try { detail = (await response.json()).detail || detail; } catch (_) { /* keep default */ }
-      throw new Error(detail);
+      await readApiJson(response, `Request failed (${response.status}).`);
     }
-    const result = await response.json();
+    const result = await readApiJson(response, 'Could not check the chat retrieval embedder.');
     if (result.embedder_load_required) {
       const modelName = String(result.embedder_name || 'selected library embedder').trim();
       showAppToast(
@@ -218,8 +216,7 @@ async function updateThinking(enabled) {
     headers: {'Content-Type': 'application/json'},
     body: JSON.stringify({session_id: sessionId, enabled})
   });
-  if (!response.ok) throw new Error((await response.json()).detail || 'Could not change thinking mode.');
-  const result = await response.json();
+  const result = await readApiJson(response, 'Could not change thinking mode.');
   setThinking(result.thinking_enabled);
 }
 
@@ -259,19 +256,28 @@ function reindexMessages() {
  */
 function formatKnowledgeRetrievalStatus(diagnostics) {
   if (!diagnostics || typeof diagnostics !== 'object') return '';
+  const attachment = diagnostics.temporary_attachment;
+  const attachmentWarning = attachment && attachment.reranker_state === 'failed_vector_fallback'
+    ? ` WARNING: ${attachment.reranker_warning || 'Temporary attachment reranking failed; vector ranking was used.'}`
+    : '';
+  const withAttachmentWarning = message => `${message}${attachmentWarning}`;
   const state = diagnostics.state || 'unknown';
-  if (state === 'disabled') return 'Knowledge: disabled for this chat; embedding model and reranker were not run.';
+  if (state === 'disabled') {
+    return withAttachmentWarning('Knowledge: disabled for this chat; embedding model and reranker were not run.');
+  }
   if (state === 'previous_turn_passages_included') {
     const count = Number(diagnostics.source_count || 0);
-    return String(diagnostics.message || `Knowledge is off; ${count} passage(s) retrieved in earlier turns remain in this conversation. No new search was run.`);
+    return withAttachmentWarning(String(diagnostics.message || `Knowledge is off; ${count} passage(s) retrieved in earlier turns remain in this conversation. No new search was run.`));
   }
   if (state === 'previous_sources_reused') {
-    return String(diagnostics.message || 'Knowledge: reusing previously retrieved passages; no new search was run.');
+    return withAttachmentWarning(String(diagnostics.message || 'Knowledge: reusing previously retrieved passages; no new search was run.'));
   }
   if (state === 'no_selected_profiles') {
-    return 'Knowledge: enabled, but no ready document profiles are selected; embedding model and reranker were not run.';
+    return withAttachmentWarning('Knowledge: enabled, but no ready document profiles are selected; embedding model and reranker were not run.');
   }
-  if (state === 'not_configured') return 'Knowledge: retrieval service is unavailable.';
+  if (state === 'not_configured') {
+    return withAttachmentWarning('Knowledge: retrieval service is unavailable.');
+  }
 
   const profileCount = Number(diagnostics.selected_profile_count || 0);
   const queryCount = Number(diagnostics.embedder_query_count || 0);
@@ -286,15 +292,15 @@ function formatKnowledgeRetrievalStatus(diagnostics) {
       ? 'reranker requested but not loaded; vector ranking used'
       : (rerankerState === 'disabled' ? 'reranker disabled' : 'reranker not run (no candidates)'));
   if (state === 'no_matches') {
-    return `Knowledge: ${embedderName} embedded ${queryLabel}; searched ${profileCount} profile(s), found no passages; ${rerankerText}.`;
+    return withAttachmentWarning(`Knowledge: ${embedderName} embedded ${queryLabel}; searched ${profileCount} profile(s), found no passages; ${rerankerText}.`);
   }
   if (state === 'stale_results') {
-    return `Knowledge: searched ${profileCount} profile(s), but their results became unavailable before use.`;
+    return withAttachmentWarning(`Knowledge: searched ${profileCount} profile(s), but their results became unavailable before use.`);
   }
   if (state === 'retrieved') {
-    return `Knowledge: ${embedderName} embedded ${queryLabel}; searched ${profileCount} profile(s), ${candidateCount} candidates; ${rerankerText}; ${sourceCount} snippet(s) attached.`;
+    return withAttachmentWarning(`Knowledge: ${embedderName} embedded ${queryLabel}; searched ${profileCount} profile(s), ${candidateCount} candidates; ${rerankerText}; ${sourceCount} snippet(s) attached.`);
   }
-  return String(diagnostics.message || 'Knowledge retrieval did not run.');
+  return withAttachmentWarning(String(diagnostics.message || 'Knowledge retrieval did not run.'));
 }
 
 /**
@@ -311,18 +317,24 @@ async function consumeGenerationStream(
   {operation = null, chatId = sessionId, embedderNoticeShown = false} = {}
 ) {
   const operationCoordinator = window.operationCoordinator;
+  // A Stop request marks operation.cancelRequested immediately, which makes
+  // operationCoordinator.isCurrent() return false. Keep this stream attached
+  // to its owner until the backend sends the terminal `stopped` event so the
+  // partial answer and its token/context statistics are not discarded.
   const isCurrent = () => (
     sessionId === chatId
-    && (!operation || operationCoordinator?.isCurrent(operation))
+    && (!operation || (
+      !operation.stale
+      && !operation.controller?.signal?.aborted
+      && operationCoordinator?.current(operation.scope) === operation
+    ))
   );
   if (!isCurrent()) {
     if (operation) await operationCoordinator.cancel(operation);
     return {stale: true, text: ''};
   }
   if (!response.ok) {
-    let detail = `Request failed (${response.status}).`;
-    try { detail = (await response.json()).detail || detail; } catch (_) { /* keep default */ }
-    throw new Error(detail);
+    await readApiJson(response, `Request failed (${response.status}).`);
   }
   if (!response.body) throw new Error('The browser does not support streamed responses.');
 
@@ -377,6 +389,7 @@ async function consumeGenerationStream(
             showAppToast('Embedder needs to load for this retrieval context.', 7000, 'model-switch');
           }
           setMessageSources(assistantMessage, event.sources || [], event.source_info || event.knowledge || null);
+          setMessagePlagiarismFindings(assistantMessage, event.plagiarism || null);
           showMessageThinkingPlaceholder(assistantMessage, Boolean(event.thinking_enabled));
           knowledgeStatusText = formatKnowledgeRetrievalStatus(event.knowledge);
           lastKnowledgeRetrievalStatus = knowledgeStatusText;
@@ -641,6 +654,20 @@ async function submitChatMessage(messageText, knowledgeQueries) {
         inputElement.value = messageText;
         resizeInput();
         runtimeElement.textContent = operationMessage;
+        if ((operationMessage.includes('CHAT_ATTACHMENT_CONTEXT_OVERFLOW:')
+              || operationMessage.includes('CHAT_ATTACHMENT_PENDING:'))
+            && typeof refreshChatAttachment === 'function') {
+          await refreshChatAttachment();
+          const budget = await getChatAttachmentContextBudget().catch(() => ({}));
+          showChatAttachmentDecision(
+            currentChatAttachment,
+            {available_context_tokens: budget.context_left, required_context_tokens: currentChatAttachment?.required_context_tokens},
+            {
+              overflow: operationMessage.includes('CHAT_ATTACHMENT_CONTEXT_OVERFLOW:'),
+              pending: operationMessage.includes('CHAT_ATTACHMENT_PENDING:'),
+            },
+          );
+        }
       }
     }
   } finally {
@@ -798,8 +825,7 @@ async function generateQuerySuggestions(isRetry) {
       },
     );
     if (stale || targetChatId !== sessionId) return;
-    const result = await response.json();
-    if (!response.ok) throw new Error(result.detail || 'Could not generate search questions.');
+    const result = await readApiJson(response, 'Could not generate search questions.');
     if (
       operation.cancelRequested
       || targetChatId !== sessionId
@@ -977,8 +1003,7 @@ async function saveEditedMessage(message, content) {
       content
     })
   });
-  const result = await response.json();
-  if (!response.ok) throw new Error(result.detail || 'Could not edit message.');
+  const result = await readApiJson(response, 'Could not edit message.');
 
   message.text = result.content;
   message.role = result.role;
@@ -1068,8 +1093,7 @@ async function deleteMessage(message) {
     headers: {'Content-Type': 'application/json'},
     body: JSON.stringify({session_id: sessionId, index: message.index})
   });
-  const result = await response.json();
-  if (!response.ok) throw new Error(result.detail || 'Could not delete message.');
+  const result = await readApiJson(response, 'Could not delete message.');
 
   message.row.remove();
   reindexMessages();
@@ -1132,9 +1156,7 @@ async function sendMessageFromBubble(message, editedContent = message.text) {
       return;
     }
     if (!response.ok) {
-      let detail = `Request failed (${response.status}).`;
-      try { detail = (await response.json()).detail || detail; } catch (_) { /* retain default */ }
-      throw new Error(detail);
+      await readApiJson(response, `Request failed (${response.status}).`);
     }
 
     branchApplied = true;

@@ -252,6 +252,13 @@ async function saveKnowledgeChatSettings({strict = false} = {}) {
     const saved = await knowledgeApi(`/api/knowledge/chat/${encodeURIComponent(targetChatId)}`, {
       method: 'PUT', body: JSON.stringify(snapshot)
     });
+    if (targetChatId === sessionId && knowledgeChatState) {
+      knowledgeChatState.enabled_document_count = Number(saved.enabled_document_count || 0);
+      knowledgeChatState.plagiarism_enabled = Boolean(saved.plagiarism_enabled);
+      knowledgeChatState.plagiarism_max_distance = Number(saved.plagiarism_max_distance ?? 0.20);
+      knowledgeChatState.plagiarism_min_reranker_score = Number(saved.plagiarism_min_reranker_score ?? 0.0);
+      syncKnowledgePlagiarismControls();
+    }
     const ignoredForeign = Number(saved.ignored_foreign_profiles || 0);
     const ignoredUnready = Number(saved.ignored_unready_profiles || 0);
     if (ignoredForeign || ignoredUnready) {
@@ -722,6 +729,56 @@ function appendKnowledgeDocumentRow(
   // A document may render once per embedding profile. Keep file actions on its
   // primary row only so the same physical mirror file is not shown repeatedly.
   if (showRemoveAction) {
+    const readyProfiles = readyKnowledgeProfiles(docInfo);
+    if (allowChatSelection) {
+      const attachment = typeof getChatAttachmentState === 'function'
+        ? getChatAttachmentState()
+        : null;
+      const isThisChatAttachment = attachment?.source_kind === 'knowledge_library'
+        && String(attachment.source_document_id || '') === String(docInfo.id);
+      const isPinned = isThisChatAttachment && attachment.mode === 'pinned';
+      const isAttached = isThisChatAttachment && !isPinned;
+      const managerLibraryMatchesChat = treeKey !== 'manager'
+        || !knowledgeManagerLibraryId
+        || knowledgeManagerLibraryId === knowledgeChatState?.library_id;
+      const canPin = readyProfiles.length > 0 && managerLibraryMatchesChat;
+      const pin = document.createElement('button');
+      pin.type = 'button';
+      pin.className = `knowledge-document-pin${isPinned ? ' is-pinned' : ''}${isAttached ? ' is-attached' : ''}`;
+      pin.disabled = !canPin;
+      pin.title = !managerLibraryMatchesChat
+        ? 'Switch Library Management to the Knowledge Library selected for this chat to pin this document.'
+        : !canPin
+          ? 'Embed this document in the Knowledge Library before pinning it to a chat.'
+          : isPinned
+          ? 'Full document text is pinned to this chat. Click to remove the chat snapshot.'
+          : isAttached && attachment.mode === 'embedded'
+            ? 'This document is temporarily embedded for this chat. Click to try pinning the full text.'
+            : isAttached
+              ? 'This document is pending a context decision. Click to retry full-text pinning.'
+              : 'Pin the complete extracted document text to this chat if it fits; otherwise choose context expansion or temporary embedding.';
+      pin.setAttribute('aria-label', isPinned
+        ? `Unpin ${displayName} from this chat`
+        : `Pin ${displayName} full text to this chat`);
+      pin.setAttribute('aria-pressed', String(isPinned));
+      pin.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M16 3 21 8l-4 1-4 4 3 3-1 1-4-3-4 4-1-1 4-4-3-4 1-1 3 3 4-4z"/><path d="m4 20 5-5"/></svg>';
+      pin.addEventListener('click', async event => {
+        event.preventDefault();
+        event.stopPropagation();
+        try {
+          if (typeof attachKnowledgeDocumentToChat !== 'function') {
+            throw new Error('Chat attachment controls are not ready. Refresh DocuVela and try again.');
+          }
+          await attachKnowledgeDocumentToChat(docInfo.id, displayName);
+          renderKnowledgeTree();
+        } catch (error) {
+          knowledgeJobStatus.textContent = error.message || String(error);
+          renderKnowledgeTree();
+        }
+      });
+      actions.appendChild(pin);
+    }
+
     const openSource = document.createElement('a');
     openSource.className = 'knowledge-document-open-link';
     openSource.href = `/api/knowledge/documents/${encodeURIComponent(docInfo.id)}/open?kind=source`;
@@ -1415,6 +1472,34 @@ function normalizeKnowledgeTopK(value, fallback) {
 }
 
 /**
+ * Synchronizes plagiarism controls with the server-resolved enabled document count.
+ *
+ * @returns {void} No value.
+ */
+function syncKnowledgePlagiarismControls() {
+  const enabledInput = document.getElementById('chat-use-plagiarism');
+  const distanceInput = document.getElementById('chat-plagiarism-max-distance');
+  const scoreInput = document.getElementById('chat-plagiarism-min-score');
+  const help = document.getElementById('knowledge-plagiarism-help');
+  if (!enabledInput || !distanceInput || !scoreInput) return;
+
+  const selectedCount = Number(knowledgeChatState?.enabled_document_count || 0);
+  const knowledgeEnabled = Boolean(knowledgeChatState?.enabled);
+  const eligible = knowledgeEnabled && selectedCount >= 2;
+  enabledInput.checked = Boolean(knowledgeChatState?.plagiarism_enabled);
+  enabledInput.disabled = !eligible;
+  distanceInput.value = String(knowledgeChatState?.plagiarism_max_distance ?? 0.20);
+  scoreInput.value = String(knowledgeChatState?.plagiarism_min_reranker_score ?? 0.0);
+  distanceInput.disabled = !eligible || !enabledInput.checked;
+  scoreInput.disabled = !eligible || !enabledInput.checked || !knowledgeChatState?.use_reranker;
+  if (help) {
+    if (!knowledgeEnabled) help.textContent = 'Enable Knowledge to run the document comparison.';
+    else if (selectedCount < 2) help.textContent = `Select at least two enabled documents. Currently enabled: ${selectedCount}.`;
+    else help.textContent = `${selectedCount} enabled documents. The comparison runs when you send a chat message; existing vectors are reused.`;
+  }
+}
+
+/**
  * Loads the active chat Knowledge selections and profiles.
  *
  * @returns {Promise<void>} Resolves when the operation completes.
@@ -1432,6 +1517,10 @@ async function loadKnowledgeChatState() {
   ingestLibrarySelect.value = parserLibraryId;
   document.getElementById('chat-use-knowledge').checked = Boolean(knowledgeChatState.enabled);
   document.getElementById('chat-use-reranker').checked = Boolean(knowledgeChatState.use_reranker);
+  knowledgeChatState.enabled_document_count = Number(knowledgeChatState.enabled_document_count || 0);
+  knowledgeChatState.plagiarism_enabled = Boolean(knowledgeChatState.plagiarism_enabled);
+  knowledgeChatState.plagiarism_max_distance = Number(knowledgeChatState.plagiarism_max_distance ?? 0.20);
+  knowledgeChatState.plagiarism_min_reranker_score = Number(knowledgeChatState.plagiarism_min_reranker_score ?? 0.0);
   const finalSnippetCount = normalizeKnowledgeTopK(knowledgeChatState.result_count, 10);
   const savedCandidateCount = Math.max(
     finalSnippetCount, normalizeKnowledgeTopK(knowledgeChatState.candidate_count, 30)
@@ -1441,6 +1530,7 @@ async function loadKnowledgeChatState() {
   knowledgeChatState.result_count = finalSnippetCount;
   knowledgeChatState.candidate_count = savedCandidateCount;
   await loadKnowledgeTree(libraryId);
+  syncKnowledgePlagiarismControls();
   if (parserLibraryId !== libraryId) {
     ingestKnowledgeTree = await knowledgeApi(
       `/api/knowledge/libraries/${encodeURIComponent(parserLibraryId)}/tree`
@@ -1472,8 +1562,20 @@ async function refreshKnowledgeStatus() {
   if (!isKnowledgeModelPathManual('reranker')) {
     setKnowledgeModelPath('reranker', status.reranker_path || DEFAULT_KNOWLEDGE_RERANKER, 'backend');
   }
-  document.getElementById('knowledge-chunk-size').value = String(status.chunk_size ?? 1500);
-  document.getElementById('knowledge-chunk-overlap').value = String(status.chunk_overlap ?? 150);
+  // Apply backend values locally instead of depending on the later-loaded
+  // ingestion script's input helper. This keeps Knowledge status refresh
+  // independent of cross-file declaration timing and stale frontend caches.
+  const chunkSizeInput = document.getElementById('knowledge-chunk-size');
+  const chunkOverlapInput = document.getElementById('knowledge-chunk-overlap');
+  const rawChunkSize = Number.parseInt(status.chunk_size, 10);
+  const chunkSize = Number.isFinite(rawChunkSize)
+    ? Math.max(1, Math.min(5000, rawChunkSize)) : 2000;
+  const rawChunkOverlap = Number.parseInt(status.chunk_overlap, 10);
+  const maxChunkOverlap = Math.max(0, Math.min(4999, chunkSize - 1));
+  const chunkOverlap = Number.isFinite(rawChunkOverlap)
+    ? Math.max(0, Math.min(maxChunkOverlap, rawChunkOverlap)) : 200;
+  if (chunkSizeInput) chunkSizeInput.value = String(chunkSize);
+  if (chunkOverlapInput) chunkOverlapInput.value = String(chunkOverlap);
   knowledgeEmbedderLoaded = Boolean(status.embedder_loaded);
   const startupModels = status.startup_model_status || {};
   const embedderStartup = startupModels.embedder || {};

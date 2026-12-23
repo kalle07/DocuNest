@@ -631,8 +631,11 @@ async function finalizeKnowledgeImport(staged) {
   return result;
 }
 
+const NATIVE_IMPORT_INBOX_RETRY_DELAYS_MS = [400, 800];
+const NATIVE_IMPORT_INBOX_FAILURE_THRESHOLD = 3;
 let nativeImportInboxPollTimer = null;
 let nativeImportInboxPolling = false;
+let nativeImportInboxConsecutiveFailures = 0;
 let nativeImportInboxFailureActive = false;
 const nativeImportInboxProcessing = new Set();
 const nativeImportInboxRetryAfter = new Map();
@@ -685,7 +688,32 @@ async function processNativeHelperImport(item) {
 }
 
 /**
- * Poll durable notifications created by the native Windows/Linux helper.
+ * Fetches pending native file-manager imports, retrying brief transport failures.
+ *
+ * @returns {Promise<Object>} The pending-import response.
+ * @throws {Error} If the inbox remains unavailable or returns an API error.
+ */
+async function fetchNativeImportInboxPending() {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await knowledgeApi('/api/knowledge/import/helper-pending');
+    } catch (error) {
+      const message = String(error?.message || error || '');
+      const isTransportFailure = error instanceof TypeError
+        || error?.name === 'NetworkError'
+        || /networkerror|failed to fetch/i.test(message);
+      if (!isTransportFailure || attempt >= NATIVE_IMPORT_INBOX_RETRY_DELAYS_MS.length) {
+        throw error;
+      }
+      await new Promise(resolve => window.setTimeout(
+        resolve, NATIVE_IMPORT_INBOX_RETRY_DELAYS_MS[attempt]
+      ));
+    }
+  }
+}
+
+/**
+ * Polls the native file-manager inbox and processes at most one pending import.
  *
  * @returns {Promise<void>} Resolves after the current inbox poll.
  */
@@ -693,9 +721,10 @@ async function pollNativeImportInbox() {
   if (nativeImportInboxPolling) return;
   nativeImportInboxPolling = true;
   try {
-    const response = await knowledgeApi('/api/knowledge/import/helper-pending');
-    // Reset the outage latch after any successful inbox response. A later
-    // failure is a new incident and may be logged once.
+    const response = await fetchNativeImportInboxPending();
+    // Any successful inbox response ends the outage and resets the
+    // consecutive-failure counter. A later sustained failure is a new incident.
+    nativeImportInboxConsecutiveFailures = 0;
     nativeImportInboxFailureActive = false;
     const pending = Array.isArray(response.imports) ? response.imports : [];
     for (const item of pending) {
@@ -707,12 +736,15 @@ async function pollNativeImportInbox() {
       break;
     }
   } catch (error) {
-    // Startup polling begins only after the backend status endpoint is ready.
-    // Log one warning per continuous outage instead of repeating it every poll.
-    if (!nativeImportInboxFailureActive) {
+    // This inbox is an optional integration. A single failed poll can be caused
+    // by a transient local-server restart or browser network interruption, so
+    // only report it after several consecutive poll cycles fail.
+    nativeImportInboxConsecutiveFailures += 1;
+    if (!nativeImportInboxFailureActive
+        && nativeImportInboxConsecutiveFailures >= NATIVE_IMPORT_INBOX_FAILURE_THRESHOLD) {
       nativeImportInboxFailureActive = true;
       appendKnowledgeActivityLog('warning', 'FILE MANAGER',
-        `Could not check the file-manager import inbox: ${error.message || error}`);
+        `File-manager import inbox remains unavailable after ${nativeImportInboxConsecutiveFailures} consecutive checks: ${error.message || error}. Native file-manager imports may be delayed.`);
     }
   } finally {
     nativeImportInboxPolling = false;
@@ -1022,10 +1054,16 @@ async function runKnowledgeGarbageCollection() {
   const result = await knowledgeApi('/api/knowledge/garbage-collect', {
     method: 'POST', body: JSON.stringify({confirm: true})
   });
-  status.textContent = `Removed ${result.orphaned_documents || 0} orphaned documents, `
+  const cleanupErrors = Array.isArray(result.vector_cleanup_errors)
+    ? result.vector_cleanup_errors : [];
+  const cleanupWarning = result.vector_cleanup_error
+    || (cleanupErrors.length ? cleanupErrors.join('; ') : '');
+  status.textContent = `${cleanupWarning ? 'WARNING: Vector cleanup is incomplete. ' : ''}`
+    + `Removed ${result.orphaned_documents || 0} orphaned documents, `
     + `${result.orphaned_chats || 0} chat records, `
     + `${result.orphan_conversation_file_count || 0} conversation files; `
-    + `${result.vectors_deleted || 0} vector document groups. Original files kept.`;
+    + `${result.vectors_deleted || 0} vector document groups. Original files kept.`
+    + (cleanupWarning ? ` Cleanup details: ${cleanupWarning}` : '');
   await refreshKnowledgeStatus();
   await loadKnowledgeManagerTree(knowledgeManagerLibraryId);
   if (knowledgeChatState?.library_id === knowledgeManagerLibraryId) {
@@ -1050,8 +1088,12 @@ async function runKnowledgeVectorMaintenance() {
   const indexText = index.status === 'created' || index.status === 'rebuilt'
     ? `${index.status} ${index.index_type} (${index.row_count} vectors)`
     : (index.status === 'failed' ? `ANN index failed: ${index.error}`
-      : `${index.status || 'ANN index unchanged'} (${index.row_count ?? result.row_count ?? 0} vectors)`);
-  status.textContent = `LanceDB compaction: ${result.compaction || 'not run'} · `
+      : (index.status === 'index_state_unknown'
+        ? `ANN index unchanged (${index.row_count ?? result.row_count ?? 0} vectors)`
+        : `${index.status || 'ANN index unchanged'} (${index.row_count ?? result.row_count ?? 0} vectors)`));
+  const pendingCleanup = Number(result.pending_index_cleanup?.pending || 0);
+  status.textContent = `${pendingCleanup > 0 ? `Pending cleanup records: ${pendingCleanup}. ` : ''}`
+    + `LanceDB compaction: ${result.compaction || 'not run'} · `
     + `old versions: ${result.old_versions || 'not cleaned'} · ${indexText}`;
   await refreshKnowledgeStatus();
 }
@@ -1088,7 +1130,11 @@ async function deleteKnowledgeLibrary() {
   }
   if (!window.confirm(`Delete library "${library.name}" and its references? Documents still used by another library remain indexed. Unreferenced metadata and vectors are removed; original PDF/TXT files are kept.`)) return;
   const deletedActiveLibrary = knowledgeChatState?.library_id === library.id;
-  await knowledgeApi(`/api/knowledge/libraries/${encodeURIComponent(library.id)}`, {method: 'DELETE'});
+  const result = await knowledgeApi(`/api/knowledge/libraries/${encodeURIComponent(library.id)}`, {method: 'DELETE'});
+  const cleanupErrors = Array.isArray(result.vector_cleanup_errors)
+    ? result.vector_cleanup_errors : [];
+  const cleanupWarning = result.vector_cleanup_error
+    || (cleanupErrors.length ? cleanupErrors.join('; ') : '');
   knowledgeManagerTopicId = '';
   await refreshKnowledgeStatus();
   if (deletedActiveLibrary) {
@@ -1100,6 +1146,9 @@ async function deleteKnowledgeLibrary() {
   knowledgeManagerLibraryId = fallbackLibraryId;
   if (knowledgeManagerLibrarySelect) knowledgeManagerLibrarySelect.value = fallbackLibraryId;
   await loadKnowledgeManagerTree(fallbackLibraryId);
+  knowledgeJobStatus.textContent = cleanupWarning
+    ? `WARNING: Library deleted, but vector cleanup failed; stale vector rows may remain: ${cleanupWarning}`
+    : `Library "${library.name}" deleted.`;
 }
 
 /**
@@ -1125,9 +1174,15 @@ async function clearKnowledgeLibrary() {
   knowledgeManagerLibraryId = library.id;
   knowledgeManagerLibrarySelect.value = library.id;
   await loadKnowledgeManagerTree(library.id);
-  knowledgeJobStatus.textContent = `Library cleared: ${result.deleted_topics || 0} topics, `
+  const cleanupErrors = Array.isArray(result.vector_cleanup_errors)
+    ? result.vector_cleanup_errors : [];
+  const cleanupWarning = result.vector_cleanup_error
+    || (cleanupErrors.length ? cleanupErrors.join('; ') : '');
+  knowledgeJobStatus.textContent = `${cleanupWarning ? 'WARNING: Vector cleanup failed; stale vector rows may remain. ' : ''}`
+    + `Library cleared: ${result.deleted_topics || 0} topics, `
     + `${result.deleted_documents || 0} unshared documents, `
-    + `${result.vectors_deleted || 0} vector document groups removed. Original files kept.`;
+    + `${result.vectors_deleted || 0} vector document groups removed. Original files kept.`
+    + (cleanupWarning ? ` Cleanup details: ${cleanupWarning}` : '');
 }
 
 /**
@@ -1215,6 +1270,13 @@ async function deleteSelectedKnowledgeTopic() {
   }
   const deletedTopicIdSet = new Set(result.deleted_topic_ids || flattenKnowledgeTopics([topic]).map(item => item.id));
   await refreshKnowledgeAfterTopicDeletion(libraryId, deletedTopicIdSet, 'manager');
+  const cleanupErrors = Array.isArray(result.vector_cleanup_errors)
+    ? result.vector_cleanup_errors : [];
+  const cleanupWarning = result.vector_cleanup_error
+    || (cleanupErrors.length ? cleanupErrors.join('; ') : '');
+  if (cleanupWarning) {
+    knowledgeJobStatus.textContent = `WARNING: Topic deleted, but vector cleanup failed; stale vector rows may remain: ${cleanupWarning}`;
+  }
 }
 
 /**
@@ -1262,7 +1324,13 @@ async function deleteSelectedKnowledgeTopics() {
   }
   const deletedTopicIdSet = new Set(result.deleted_topic_ids || topicIds);
   await refreshKnowledgeAfterTopicDeletion(knowledgeManagerLibraryId, deletedTopicIdSet, 'manager');
-  knowledgeJobStatus.textContent = `Deleted ${result.deleted_topics || deletedTopicIdSet.size} topics.`;
+  const cleanupErrors = Array.isArray(result.vector_cleanup_errors)
+    ? result.vector_cleanup_errors : [];
+  const cleanupWarning = result.vector_cleanup_error
+    || (cleanupErrors.length ? cleanupErrors.join('; ') : '');
+  knowledgeJobStatus.textContent = cleanupWarning
+    ? `WARNING: Topics deleted, but vector cleanup failed; stale vector rows may remain: ${cleanupWarning}`
+    : `Deleted ${result.deleted_topics || deletedTopicIdSet.size} topics.`;
 }
 
 /**
@@ -1345,13 +1413,57 @@ function getPdfParserSettings() {
  * @returns {Object} Result of the operation.
  * @throws {Error} If the operation cannot complete.
  */
+const MAX_KNOWLEDGE_CHUNK_SIZE = 5000;
+const knowledgeChunkSizeInput = document.getElementById('knowledge-chunk-size');
+const knowledgeChunkOverlapInput = document.getElementById('knowledge-chunk-overlap');
+
+/** Keeps the editable chunk controls within the backend's accepted character limits. */
+/**
+ * Clamps snippet size and overlap inputs to the application limits.
+ *
+ * @returns {void} No value.
+ */
+function enforceKnowledgeChunkInputLimits() {
+  if (!knowledgeChunkSizeInput || !knowledgeChunkOverlapInput) return;
+
+  const parseInput = (input, fallback) => {
+    const value = Number.parseInt(input.value, 10);
+    return Number.isFinite(value) ? value : fallback;
+  };
+  const chunkSize = Math.max(1, Math.min(
+    MAX_KNOWLEDGE_CHUNK_SIZE, parseInput(knowledgeChunkSizeInput, 2000)
+  ));
+  knowledgeChunkSizeInput.max = String(MAX_KNOWLEDGE_CHUNK_SIZE);
+  if (knowledgeChunkSizeInput.value.trim() && parseInput(knowledgeChunkSizeInput, chunkSize) !== chunkSize) {
+    knowledgeChunkSizeInput.value = String(chunkSize);
+  }
+
+  const maxOverlap = Math.max(0, Math.min(MAX_KNOWLEDGE_CHUNK_SIZE - 1, chunkSize - 1));
+  knowledgeChunkOverlapInput.max = String(maxOverlap);
+  const overlap = Math.max(0, Math.min(maxOverlap, parseInput(knowledgeChunkOverlapInput, 200)));
+  if (knowledgeChunkOverlapInput.value.trim() && parseInput(knowledgeChunkOverlapInput, overlap) !== overlap) {
+    knowledgeChunkOverlapInput.value = String(overlap);
+  }
+}
+
+knowledgeChunkSizeInput?.addEventListener('input', enforceKnowledgeChunkInputLimits);
+knowledgeChunkOverlapInput?.addEventListener('input', enforceKnowledgeChunkInputLimits);
+enforceKnowledgeChunkInputLimits();
+
+/**
+ * Returns the current snippet size and overlap, constrained to accepted limits.
+ *
+ * @returns {{chunk_size: number, chunk_overlap: number}} Ingestion chunk settings.
+ * @throws {Error} If overlap is not smaller than the snippet size.
+ */
 function getKnowledgeChunkSettings() {
-  const read = (id, fallback, min, max) => {
-    const value = Number.parseInt(document.getElementById(id)?.value ?? String(fallback), 10);
+  enforceKnowledgeChunkInputLimits();
+  const read = (input, fallback, min, max) => {
+    const value = Number.parseInt(input?.value ?? String(fallback), 10);
     return Number.isFinite(value) ? Math.max(min, Math.min(max, value)) : fallback;
   };
-  const chunkSize = read('knowledge-chunk-size', 1500, 1, 10000);
-  const chunkOverlap = read('knowledge-chunk-overlap', 150, 0, 9999);
+  const chunkSize = read(knowledgeChunkSizeInput, 2000, 1, MAX_KNOWLEDGE_CHUNK_SIZE);
+  const chunkOverlap = read(knowledgeChunkOverlapInput, 200, 0, MAX_KNOWLEDGE_CHUNK_SIZE - 1);
   if (chunkOverlap >= chunkSize) throw new Error('Chunk overlap must be smaller than chunk size.');
   return {chunk_size: chunkSize, chunk_overlap: chunkOverlap};
 }
@@ -1587,8 +1699,11 @@ async function startKnowledgeIngestion(mode) {
             ? ` · ${Number(details.chunks_skipped_existing).toLocaleString()} already indexed` : '') +
           ` · ${Number(details.chunk_size || 0)} chars / ${Number(details.chunk_overlap || 0)} overlap` : '';
       const eta = details.estimated_remaining_seconds;
+      const warningLines = Array.isArray(details.warnings)
+        ? details.warnings.map(value => String(value || '').trim()).filter(Boolean) : [];
       knowledgeJobDetails.textContent = [
         phase ? `Stage: ${phase.replaceAll('_', ' ')}` : '', job.message || '',
+        ...warningLines,
         job.rate_per_second > 0 ? `${throughputLabel}: ${Number(job.rate_per_second).toFixed(2)} ${throughputUnit}` : '',
         job.elapsed_seconds > 0 ? `Elapsed: ${formatKnowledgeDuration(job.elapsed_seconds)}` : '',
         eta !== undefined && eta !== null && Number.isFinite(Number(eta))
@@ -1748,8 +1863,39 @@ document.getElementById('chat-use-knowledge')?.addEventListener('change', async 
 document.getElementById('chat-use-reranker')?.addEventListener('change', event => {
   if (!knowledgeChatState) return;
   knowledgeChatState.use_reranker = event.target.checked;
+  syncKnowledgePlagiarismControls();
   saveKnowledgeChatSettings();
 });
+document.getElementById('chat-use-plagiarism')?.addEventListener('change', event => {
+  if (!knowledgeChatState) return;
+  knowledgeChatState.plagiarism_enabled = event.target.checked;
+  syncKnowledgePlagiarismControls();
+  saveKnowledgeChatSettings({strict: true}).catch(error => {
+    runtimeElement.textContent = error.message || String(error);
+  });
+});
+
+for (const [elementId, settingKey, label] of [
+  ['chat-plagiarism-max-distance', 'plagiarism_max_distance', 'Maximum cosine distance'],
+  ['chat-plagiarism-min-score', 'plagiarism_min_reranker_score', 'Minimum reranker score'],
+]) {
+  document.getElementById(elementId)?.addEventListener('change', event => {
+    if (!knowledgeChatState) return;
+    const value = Number(event.target.value);
+    const minimum = settingKey === 'plagiarism_max_distance' ? 0 : -100;
+    const maximum = settingKey === 'plagiarism_max_distance' ? 2 : 100;
+    if (!Number.isFinite(value) || value < minimum || value > maximum) {
+      event.target.setCustomValidity(`${label} must be between ${minimum} and ${maximum}.`);
+      event.target.reportValidity();
+      return;
+    }
+    event.target.setCustomValidity('');
+    knowledgeChatState[settingKey] = value;
+    saveKnowledgeChatSettings({strict: true}).catch(error => {
+      runtimeElement.textContent = error.message || String(error);
+    });
+  });
+}
 /**
  * Commits the two per-query Top-K values, keeping Embedder Top K >= Reranker Top K.
  *

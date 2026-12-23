@@ -8,13 +8,50 @@
 'use strict';
 
 const sessionStorageKey = 'local-gguf-chat-session-id';
+let browserStorageUnavailable = false;
+let browserStorageWarningReported = false;
+let browserStorageReportingReady = false;
+
+/** Read browser storage without allowing privacy/security settings to break startup. */
+function readBrowserStorage(key) {
+  try {
+    return window.localStorage.getItem(key);
+  } catch (_) {
+    browserStorageUnavailable = true;
+    return null;
+  }
+}
+
+/** Persist browser-only state when available; the server remains the source of chat history. */
+function writeBrowserStorage(key, value) {
+  try {
+    window.localStorage.setItem(key, value);
+    return true;
+  } catch (_) {
+    browserStorageUnavailable = true;
+    if (browserStorageReportingReady) reportBrowserStorageUnavailable();
+    return false;
+  }
+}
+
+/** Report this persistence limitation once; it is not a chat-generation failure. */
+function reportBrowserStorageUnavailable() {
+  if (!browserStorageReportingReady || !browserStorageUnavailable || browserStorageWarningReported) return;
+  if (typeof appendAppLog !== 'function') return;
+  browserStorageWarningReported = true;
+  appendAppLog(
+    'BROWSER',
+    'WARNING: Browser storage is unavailable. Chat history remains server-persisted, but browser-only activity logs may not survive a reload and the previously active chat may need to be selected again.'
+  );
+}
+
 const legacySessionId = (() => {
-  let value = localStorage.getItem(sessionStorageKey);
+  let value = readBrowserStorage(sessionStorageKey);
   if (!value) {
     value = (globalThis.crypto && crypto.randomUUID)
       ? crypto.randomUUID()
       : `session-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-    localStorage.setItem(sessionStorageKey, value);
+    writeBrowserStorage(sessionStorageKey, value);
   }
   return value;
 })();
@@ -98,7 +135,7 @@ const knowledgeJobDetailsCopyButton = document.getElementById('knowledge-job-det
 const knowledgeLogViewport = document.getElementById('knowledge-log-viewport');
 const knowledgeActivityEvents = document.getElementById('knowledge-activity-events');
 const knowledgeActivityClearButton = document.getElementById('knowledge-activity-clear');
-const KNOWLEDGE_ACTIVITY_STORAGE_KEY = 'docunest-knowledge-activity-v1';
+const KNOWLEDGE_ACTIVITY_STORAGE_KEY = 'docuvela-knowledge-activity-v1';
 const KNOWLEDGE_ACTIVITY_MAX_ENTRIES = 1000;
 let knowledgeActivityEntries = [];
 if (knowledgeLogViewport && knowledgeJobDetails && typeof MutationObserver !== 'undefined') {
@@ -206,7 +243,7 @@ function appendKnowledgeActivityLog(severity, source, value, metadata = {}) {
     knowledgeActivityEntries.splice(0, knowledgeActivityEntries.length - KNOWLEDGE_ACTIVITY_MAX_ENTRIES);
   }
   try {
-    localStorage.setItem(KNOWLEDGE_ACTIVITY_STORAGE_KEY, JSON.stringify(knowledgeActivityEntries));
+    writeBrowserStorage(KNOWLEDGE_ACTIVITY_STORAGE_KEY, JSON.stringify(knowledgeActivityEntries));
   } catch (error) {
     // Keep the current-session log visible even when browser storage is full or disabled.
     console.warn('Could not persist Knowledge Activity log:', error);
@@ -220,7 +257,7 @@ function appendKnowledgeActivityLog(severity, source, value, metadata = {}) {
 }
 
 try {
-  const savedActivity = JSON.parse(localStorage.getItem(KNOWLEDGE_ACTIVITY_STORAGE_KEY) || '[]');
+  const savedActivity = JSON.parse(readBrowserStorage(KNOWLEDGE_ACTIVITY_STORAGE_KEY) || '[]');
   if (Array.isArray(savedActivity)) {
     knowledgeActivityEntries = savedActivity
       .filter(item => item && typeof item.message === 'string'
@@ -228,7 +265,7 @@ try {
       .slice(-KNOWLEDGE_ACTIVITY_MAX_ENTRIES);
     // Remove informational/success entries left by older versions so the
     // persisted log follows the warnings-and-errors-only policy immediately.
-    localStorage.setItem(KNOWLEDGE_ACTIVITY_STORAGE_KEY, JSON.stringify(knowledgeActivityEntries));
+    writeBrowserStorage(KNOWLEDGE_ACTIVITY_STORAGE_KEY, JSON.stringify(knowledgeActivityEntries));
   }
 } catch (_) {
   knowledgeActivityEntries = [];
@@ -237,7 +274,7 @@ renderKnowledgeActivityLog();
 knowledgeActivityClearButton?.addEventListener('click', () => {
   knowledgeActivityEntries = [];
   renderKnowledgeActivityLog();
-  try { localStorage.removeItem(KNOWLEDGE_ACTIVITY_STORAGE_KEY); } catch (_) { /* Optional persistence. */ }
+  try { window.localStorage.removeItem(KNOWLEDGE_ACTIVITY_STORAGE_KEY); } catch (_) { browserStorageUnavailable = true; reportBrowserStorageUnavailable(); }
 });
 
 const knowledgeQueueBody = document.getElementById('knowledge-file-queue');
@@ -375,7 +412,7 @@ if (window.marked) {
  * Persistent warning/error log. Routine status updates are intentionally ignored.
  * Only the five most recent warnings and errors remain visible and persisted.
  */
-const APP_LOG_STORAGE_KEY = 'docunest-activity-log-v1';
+const APP_LOG_STORAGE_KEY = 'docuvela-activity-log-v1';
 const APP_LOG_MAX_ENTRIES = 5;
 const appLogViewport = document.getElementById('app-log-viewport');
 const appLogLines = document.getElementById('app-log-lines');
@@ -412,12 +449,25 @@ function renderAppLog() {
 }
 
 /**
+ * Identifies an older expected Plagiarism Check status that was previously
+ * misclassified because its wording contained "skipped". It is routine
+ * information, not a warning, and should be removed from restored legacy logs.
+ * @param {string} message - Status message to inspect.
+ * @returns {boolean} True when the message is the legacy informational status.
+ */
+function isLegacyPlagiarismRetrievalInfo(message) {
+  return /^Plagiarism comparison supplied \d+ matching pair\(s\) to the model; normal question-based Knowledge retrieval was skipped\.(?: Generating…)?$/i
+    .test(String(message || '').trim());
+}
+
+/**
  * Classifies a status message as an error, warning, or routine information.
  * @param {string} message - Normalized status message.
  * @returns {'error'|'warning'|null} Severity, or null for routine status output.
  */
 function classifyAppLogSeverity(message) {
   const text = String(message || '');
+  if (isLegacyPlagiarismRetrievalInfo(text)) return null;
   if (/\b(error|exception|traceback|fatal|failed|failure|could not|cannot|unable to|unhandled|invalid|timed? out|not ready)\b/i.test(text)) {
     return 'error';
   }
@@ -452,7 +502,7 @@ function appendAppLog(source, value, isError = false) {
   if (appLogEntries.length > APP_LOG_MAX_ENTRIES) {
     appLogEntries = appLogEntries.slice(-APP_LOG_MAX_ENTRIES);
   }
-  try { localStorage.setItem(APP_LOG_STORAGE_KEY, JSON.stringify(appLogEntries)); }
+  try { writeBrowserStorage(APP_LOG_STORAGE_KEY, JSON.stringify(appLogEntries)); }
   catch (_) { /* The visible in-memory log still works when storage is unavailable. */ }
   renderAppLog();
 }
@@ -472,19 +522,23 @@ function captureStatusInAppLog(element, source) {
     enumerable: descriptor.enumerable,
     get() { return descriptor.get.call(this); },
     set(value) {
+      const previousMessage = String(descriptor.get.call(this) ?? '').trim();
       descriptor.set.call(this, value);
       const message = String(value ?? '').trim();
-      if (message) appendAppLog(source, message);
+      // /api/status is polled repeatedly. Reassigning the same persistent
+      // load_error is not a new event and must not add another log row.
+      if (message && message !== previousMessage) appendAppLog(source, message);
     },
   });
 }
 
 try {
-  const storedLog = JSON.parse(localStorage.getItem(APP_LOG_STORAGE_KEY) || '[]');
+  const storedLog = JSON.parse(readBrowserStorage(APP_LOG_STORAGE_KEY) || '[]');
   if (Array.isArray(storedLog)) {
     appLogEntries = storedLog
       .filter(item => item && typeof item.message === 'string'
-        && item.source !== 'KNOWLEDGE DETAIL')
+        && item.source !== 'KNOWLEDGE DETAIL'
+        && !isLegacyPlagiarismRetrievalInfo(item.message))
       .map(item => {
         const severity = item.error ? 'error' : (item.severity || classifyAppLogSeverity(item.message));
         return severity === 'error' || severity === 'warning'
@@ -497,7 +551,7 @@ try {
 } catch (_) {
   appLogEntries = [];
 }
-try { localStorage.setItem(APP_LOG_STORAGE_KEY, JSON.stringify(appLogEntries)); }
+try { writeBrowserStorage(APP_LOG_STORAGE_KEY, JSON.stringify(appLogEntries)); }
 catch (_) { /* The visible in-memory log still works when storage is unavailable. */ }
 renderAppLog();
 [
@@ -507,6 +561,8 @@ renderAppLog();
   ['knowledge-reranker-status', 'RERANKER'],
   ['knowledge-maintenance-status', 'STORAGE'],
 ].forEach(([id, source]) => captureStatusInAppLog(document.getElementById(id), source));
+browserStorageReportingReady = true;
+reportBrowserStorageUnavailable();
 
 /**
  * Copies one complete diagnostic message from its backing entry array.
@@ -554,7 +610,7 @@ knowledgeJobDetailsCopyButton?.addEventListener('click', async () => {
 appLogClearButton?.addEventListener('click', () => {
   appLogEntries = [];
   renderAppLog();
-  try { localStorage.removeItem(APP_LOG_STORAGE_KEY); } catch (_) { /* Optional persistence. */ }
+  try { window.localStorage.removeItem(APP_LOG_STORAGE_KEY); } catch (_) { browserStorageUnavailable = true; reportBrowserStorageUnavailable(); }
 });
 
 window.addEventListener('error', event => {

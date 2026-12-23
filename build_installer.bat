@@ -2,11 +2,11 @@
 setlocal
 cd /d "%~dp0"
 
-echo Building DocuNest onedir distribution and Windows installer...
+echo Building DocuVela onedir distribution and Windows installer...
 python build.py --clean-build --installer %*
 if errorlevel 1 (
     echo.
-    echo DocuNest build or installer compilation failed.
+    echo DocuVela build or installer compilation failed.
     pause
     exit /b 1
 )

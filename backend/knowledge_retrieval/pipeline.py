@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import re
 import threading
 from pathlib import Path
@@ -382,6 +383,100 @@ class RetrievalPipelineMixin:
             if clean_item and normalized not in seen_queries:
                 seen_queries.add(normalized)
                 queries.append(clean_item)
+        if config.get("plagiarism_enabled"):
+            # Plagiarism mode replaces normal question-based Knowledge retrieval
+            # for this turn. The matched pairs themselves become the model's
+            # reference context; do not also run retrieve_multi_query().
+            try:
+                plagiarism_result = self.check_plagiarism_for_chat(
+                    documents,
+                    library_id=config.get("library_id"),
+                    candidate_count=config["candidate_count"],
+                    result_count=config["result_count"],
+                    use_reranker=config["use_reranker"],
+                    maximum_distance=config.get("plagiarism_max_distance", 0.20),
+                    minimum_reranker_score=config.get("plagiarism_min_reranker_score", 0.0),
+                    cancel_event=cancel_event,
+                )
+            except Exception:
+                logging.getLogger(__name__).exception(
+                    "Semantic plagiarism comparison failed for chat %s.", chat_id
+                )
+                raise
+
+            pair_contexts: list[dict[str, Any]] = []
+            for rank, pair in enumerate(plagiarism_result.get("pairs") or [], 1):
+                if not isinstance(pair, dict):
+                    continue
+                left = pair.get("document_1") if isinstance(pair.get("document_1"), dict) else {}
+                right = pair.get("document_2") if isinstance(pair.get("document_2"), dict) else {}
+                left_name = str(left.get("source") or "Document 1")
+                right_name = str(right.get("source") or "Document 2")
+
+                def _page_label(chunk: dict[str, Any]) -> str:
+                    start = chunk.get("page_start")
+                    end = chunk.get("page_end")
+                    if start is None:
+                        return ""
+                    if end in (None, start):
+                        return f", page {start}"
+                    return f", pages {start}–{end}"
+
+                score_lines = [
+                    f"Cosine similarity: {pair.get('cosine_similarity', 'unknown')}",
+                    f"Cosine distance: {pair.get('cosine_distance', 'unknown')}",
+                ]
+                if pair.get("reranker_score") is not None:
+                    score_lines.append(f"Reranker score: {pair['reranker_score']}")
+                pair_text = (
+                    f"Similarity pair #{rank}\n"
+                    f"Comparison scores: {'; '.join(score_lines)}\n\n"
+                    f"Document 1: {left_name}{_page_label(left)}; "
+                    f"chunk {left.get('chunk_index', 'unknown')}\n"
+                    f"Passage from Document 1:\n{str(left.get('text') or '').strip()}\n\n"
+                    f"Document 2: {right_name}{_page_label(right)}; "
+                    f"chunk {right.get('chunk_index', 'unknown')}\n"
+                    f"Passage from Document 2:\n{str(right.get('text') or '').strip()}"
+                )
+                pair_contexts.append({
+                    "source": f"Similarity pair #{rank}: {left_name} ↔ {right_name}",
+                    "source_index": rank,
+                    "text": pair_text,
+                    "context_type": "plagiarism_pair",
+                })
+
+            result = {
+                "retrieval_id": None,
+                "sources": [],
+                "chat_sources": pair_contexts,
+                "prompt_context": "",
+                "plagiarism": plagiarism_result,
+                "embedder_load_required": embedder_load_required,
+                "retrieval_context": config.get("context"),
+                "diagnostics": {
+                    "state": "plagiarism_only",
+                    "selected_profile_count": len(documents),
+                    "embedder_query_count": 0,
+                    "vector_candidate_count": int(
+                        plagiarism_result.get("candidate_count") or 0
+                    ),
+                    "source_count": 0,
+                    "chat_context_count": len(pair_contexts),
+                    "reranker_state": plagiarism_result.get("reranker_state", "not_run"),
+                    "plagiarism_state": plagiarism_result.get("state"),
+                    "plagiarism_pair_count": int(plagiarism_result.get("pair_count") or 0),
+                    "message": (
+                        f"Plagiarism Check supplied {len(pair_contexts)} matching pair(s) "
+                        "to the model; normal Knowledge retrieval was not needed for this turn."
+                    ),
+                },
+            }
+            actual_name = self._active_embedder_display_name()
+            if actual_name:
+                result["diagnostics"]["embedder_name"] = actual_name
+            return result
+
+        # Ordinary Q/A searches run only when Plagiarism Check is OFF.
         result = self.retrieve_multi_query(
             queries, rerank_query=query, library_id=config["library_id"], document_ids=documents,
             candidate_count=config["candidate_count"], result_count=config["result_count"],

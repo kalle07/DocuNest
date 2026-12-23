@@ -25,6 +25,10 @@ from ..model_load_profiles import build_chat_model_load_options
 from ..diagnostics.recommendations import estimate_optimal_parameters
 
 
+class SpeculativeMTPInitializationError(RuntimeError):
+    """Raised when native llama.cpp construction fails with MTP enabled."""
+
+
 def build_model_kwargs(
     model_path: str | os.PathLike[str],
     runtime_settings: dict[str, object] | None = None,
@@ -302,6 +306,7 @@ def load_model_with_optional_mtp(
     mtp_draft_p_min: float | None = None,
     runtime_settings: dict[str, object] | None = None,
     analysis_callback: Callable[[dict[str, Any]], None] | None = None,
+    mtp_status_callback: Callable[[str, str | None], None] | None = None,
 ) -> Llama:
     """Load once, optionally enabling MTP during that single initialization.
 
@@ -320,16 +325,26 @@ def load_model_with_optional_mtp(
     draft_n_max = MTP_DRAFT_N_MAX if mtp_draft_n_max is None else int(mtp_draft_n_max)
     draft_p_min = MTP_DRAFT_P_MIN if mtp_draft_p_min is None else float(mtp_draft_p_min)
 
+    def report_mtp_status(status: str, message: str | None = None) -> None:
+        if mtp_status_callback is None:
+            return
+        try:
+            mtp_status_callback(status, message)
+        except Exception as callback_error:
+            print(f"WARNING: Could not publish MTP runtime status: {callback_error}")
+
     if not mtp_enabled:
+        report_mtp_status("disabled")
         print("Speculative MTP: disabled for this model load.")
         return load_model_with_diagnostics(model_kwargs, runtime_settings=runtime_settings, analysis_callback=analysis_callback)
 
     try:
         from llama_cpp.llama_speculative import SpecConfig, SpeculativeType
     except (ImportError, AttributeError):
+        message = "This llama-cpp-python build does not expose the speculative MTP API."
+        report_mtp_status("api_unavailable", message)
         print(
-            "Speculative MTP unavailable in this llama-cpp-python build; "
-            "loading normally."
+            f"{message} Loading normally without MTP."
         )
         return load_model_with_diagnostics(model_kwargs, runtime_settings=runtime_settings, analysis_callback=analysis_callback)
 
@@ -339,11 +354,13 @@ def load_model_with_optional_mtp(
             draft_n_max=draft_n_max,
             draft_p_min=draft_p_min,
         )
-    except (TypeError, ValueError, AttributeError):
-        print(
-            "Speculative MTP configuration unsupported by this build; "
-            "loading normally."
+    except (TypeError, ValueError, AttributeError) as config_error:
+        message = (
+            "This llama-cpp-python build cannot construct the requested "
+            f"SpecConfig: {type(config_error).__name__}: {config_error}"
         )
+        report_mtp_status("configuration_unsupported", message)
+        print(f"{message} Loading normally without MTP.")
         return load_model_with_diagnostics(model_kwargs, runtime_settings=runtime_settings, analysis_callback=analysis_callback)
 
     mtp_model_kwargs = dict(model_kwargs)
@@ -357,13 +374,20 @@ def load_model_with_optional_mtp(
             analysis_callback=analysis_callback,
         )
     except Exception as mtp_error:
-        raise RuntimeError(
+        failure_message = (
             "Speculative MTP initialization failed. Automatic retry without MTP "
             "was suppressed to prevent loading the main model weights twice. "
-            "Set ENABLE_SPECULATIVE_MTP = False and use Open GGUF to retry. "
+            "MTP has been disabled automatically for the next inspection of this "
+            "unchanged GGUF in the current app session. You can still re-enable "
+            "it manually. "
             f"MTP initialization error: {type(mtp_error).__name__}: {mtp_error}"
+        )
+        report_mtp_status("initialization_failed", failure_message)
+        raise SpeculativeMTPInitializationError(
+            failure_message
         ) from mtp_error
 
+    report_mtp_status("initialized")
     print(
         "Speculative MTP: ON "
         f"(draft_n_max={draft_n_max}, draft_p_min={draft_p_min})."

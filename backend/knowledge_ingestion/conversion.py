@@ -123,6 +123,12 @@ class IngestionConversionMixin:
             memory_per_worker_mb=512, hard_max_workers=12,
         )
         conversion_workers = max(1, int(conversion_limits["workers"]))
+        if progress_callback and conversion_limits.get("memory_warning"):
+            progress_callback(
+                phase="warning", phase_completed=0, phase_total=1,
+                message=f"WARNING: {conversion_limits['memory_warning']}",
+                details={"memory_status": conversion_limits.get("memory_status")},
+            )
         backup_paths: dict[str, Path | None] = {}
 
         def restore_batch_sidecars() -> None:
@@ -172,9 +178,15 @@ class IngestionConversionMixin:
                 progress_callback(
                     phase="pdf_conversion", phase_completed=aggregate_pages,
                     phase_total=total_pages, rate_per_second=rate, elapsed_seconds=elapsed,
-                    message=(f"PDF batch: pages {aggregate_pages}/{total_pages} · "
-                             f"{rate:.2f} pages/s · {info.get('pdf_filename', '')}"),
-                    details={**info, "estimated_remaining_seconds": remaining / rate if rate else None},
+                    message=(
+                        f"PDF batch: pages {aggregate_pages}/{total_pages} · "
+                        f"{rate:.2f} pages/s · {info.get('pdf_filename', '')}"
+                    ),
+                    details={
+                        **info,
+                        "estimated_remaining_seconds": remaining / rate if rate else None,
+                        "memory_status": conversion_limits.get("memory_status", "measured"),
+                    },
                 )
 
         try:
@@ -287,6 +299,18 @@ class IngestionConversionMixin:
                 progress_callback(phase="pdf_cached", phase_completed=1, phase_total=1,
                                   message=f"PDF parser: using up-to-date TXT ({txt_path.stat().st_size / 1024:.1f} KiB).")
             return txt_path
+
+        single_pdf_limits = worker_limits(
+            max(1, requested_cores or 12), requested_cores,
+            memory_per_worker_mb=512, hard_max_workers=12,
+        )
+        conversion_workers = max(1, int(single_pdf_limits["workers"]))
+        if progress_callback and single_pdf_limits.get("memory_warning"):
+            progress_callback(
+                phase="warning", phase_completed=0, phase_total=1,
+                message=f"WARNING: {single_pdf_limits['memory_warning']}",
+                details={"memory_status": single_pdf_limits.get("memory_status")},
+            )
         try:
             from ..pdf_parser.converter import ConversionConfig, PDFConverter
         except Exception as exc:
@@ -343,7 +367,7 @@ class IngestionConversionMixin:
                 raise KnowledgeJobCancelled("PDF parsing stopped before page extraction began.")
             stats = converter.convert_parallel(
                 [str(pdf_path)], str(pdf_path.parent),
-                cores=requested_cores or None,
+                cores=conversion_workers,
                 output_in_source_dir=True,
             )
         except Exception:

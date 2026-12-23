@@ -121,7 +121,7 @@ class QueryConsolidationMixin:
                 document_id = result.get("document_id")
                 index_version = str(result.get("index_version") or "")
                 doc = docs.get((str(document_id), index_version), {})
-                result["source_path"] = __import__("pathlib").Path(
+                result["source_path"] = Path(
                     doc.get("source_path") or "Unknown source"
                 ).name
                 result["source"] = result["source_path"]

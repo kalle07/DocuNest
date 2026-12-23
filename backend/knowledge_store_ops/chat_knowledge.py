@@ -78,17 +78,20 @@ class ChatKnowledgeOperations:
         retrieval_id_map: dict[str, str] = {}
         with self._connection() as connection:
             config = connection.execute(
-                "SELECT library_id,enabled,use_reranker,candidate_count,result_count "
+                "SELECT library_id,enabled,use_reranker,candidate_count,result_count,"
+                "plagiarism_enabled,plagiarism_max_distance,plagiarism_min_reranker_score "
                 "FROM chat_knowledge_config WHERE chat_id=?", (source_chat_id,),
             ).fetchone()
             if config:
                 connection.execute(
                     "INSERT OR REPLACE INTO chat_knowledge_config "
-                    "(chat_id,library_id,enabled,use_reranker,candidate_count,result_count,updated_at) "
-                    "VALUES(?,?,?,?,?,?,?)",
+                    "(chat_id,library_id,enabled,use_reranker,candidate_count,result_count,"
+                    "plagiarism_enabled,plagiarism_max_distance,plagiarism_min_reranker_score,updated_at) "
+                    "VALUES(?,?,?,?,?,?,?,?,?,?)",
                     (target_chat_id, config["library_id"], config["enabled"],
-                     config["use_reranker"], config["candidate_count"],
-                     config["result_count"], _now()),
+                     config["use_reranker"], config["candidate_count"], config["result_count"],
+                     config["plagiarism_enabled"], config["plagiarism_max_distance"],
+                     config["plagiarism_min_reranker_score"], _now()),
                 )
 
             selections = connection.execute(
@@ -175,7 +178,8 @@ class ChatKnowledgeOperations:
         if not members:
             return
         context = connection.execute(
-            "SELECT library_id,enabled,use_reranker,candidate_count,result_count,updated_at "
+            "SELECT library_id,enabled,use_reranker,candidate_count,result_count,"
+            "plagiarism_enabled,plagiarism_max_distance,plagiarism_min_reranker_score,updated_at "
             "FROM retrieval_contexts WHERE id=?", (context_id,),
         ).fetchone()
         if context is None:
@@ -193,13 +197,19 @@ class ChatKnowledgeOperations:
         for member_chat_id in members:
             connection.execute(
                 "INSERT INTO chat_knowledge_config "
-                "(chat_id,library_id,enabled,use_reranker,candidate_count,result_count,updated_at) "
-                "VALUES(?,?,?,?,?,?,?) ON CONFLICT(chat_id) DO UPDATE SET "
+                "(chat_id,library_id,enabled,use_reranker,candidate_count,result_count,"
+                "plagiarism_enabled,plagiarism_max_distance,plagiarism_min_reranker_score,updated_at) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(chat_id) DO UPDATE SET "
                 "library_id=excluded.library_id,enabled=excluded.enabled,use_reranker=excluded.use_reranker,"
-                "candidate_count=excluded.candidate_count,result_count=excluded.result_count,updated_at=excluded.updated_at",
+                "candidate_count=excluded.candidate_count,result_count=excluded.result_count,"
+                "plagiarism_enabled=excluded.plagiarism_enabled,"
+                "plagiarism_max_distance=excluded.plagiarism_max_distance,"
+                "plagiarism_min_reranker_score=excluded.plagiarism_min_reranker_score,"
+                "updated_at=excluded.updated_at",
                 (member_chat_id, context["library_id"], context["enabled"],
-                 context["use_reranker"], context["candidate_count"],
-                 context["result_count"], updated_at),
+                 context["use_reranker"], context["candidate_count"], context["result_count"],
+                 context["plagiarism_enabled"], context["plagiarism_max_distance"],
+                 context["plagiarism_min_reranker_score"], updated_at),
             )
             connection.execute(
                 "DELETE FROM chat_knowledge_selection WHERE chat_id=?", (member_chat_id,)
@@ -250,7 +260,8 @@ class ChatKnowledgeOperations:
                 if member_ids:
                     seed_chat_id = member_ids[0]
             legacy = connection.execute(
-                "SELECT library_id,enabled,use_reranker,candidate_count,result_count "
+                "SELECT library_id,enabled,use_reranker,candidate_count,result_count,"
+                "plagiarism_enabled,plagiarism_max_distance,plagiarism_min_reranker_score "
                 "FROM chat_knowledge_config WHERE chat_id=?", (seed_chat_id,),
             ).fetchone()
             first_library = connection.execute(
@@ -262,14 +273,18 @@ class ChatKnowledgeOperations:
             now = _now()
             connection.execute(
                 "INSERT OR IGNORE INTO retrieval_contexts "
-                "(id,owner_type,owner_id,library_id,enabled,use_reranker,candidate_count,result_count,created_at,updated_at) "
-                "VALUES(?,?,?,?,?,?,?,?,?,?)",
+                "(id,owner_type,owner_id,library_id,enabled,use_reranker,candidate_count,result_count,"
+                "plagiarism_enabled,plagiarism_max_distance,plagiarism_min_reranker_score,created_at,updated_at) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (
                     context_id, owner_type, owner_id, library_id,
                     int(legacy["enabled"]) if legacy else 0,
                     int(legacy["use_reranker"]) if legacy else 1,
                     int(legacy["candidate_count"]) if legacy else 30,
                     int(legacy["result_count"]) if legacy else 10,
+                    int(legacy["plagiarism_enabled"]) if legacy else 0,
+                    float(legacy["plagiarism_max_distance"]) if legacy else 0.20,
+                    float(legacy["plagiarism_min_reranker_score"]) if legacy else 0.0,
                     now, now,
                 ),
             )
@@ -306,15 +321,19 @@ class ChatKnowledgeOperations:
         # same private context without affecting topic-shared contexts.
         if owner_type == "chat":
             legacy = connection.execute(
-                "SELECT library_id,enabled,use_reranker,candidate_count,result_count "
+                "SELECT library_id,enabled,use_reranker,candidate_count,result_count,"
+                "plagiarism_enabled,plagiarism_max_distance,plagiarism_min_reranker_score "
                 "FROM chat_knowledge_config WHERE chat_id=?", (chat_id,),
             ).fetchone()
             if legacy is not None:
                 connection.execute(
                     "UPDATE retrieval_contexts SET library_id=?,enabled=?,use_reranker=?,candidate_count=?,"
-                    "result_count=?,updated_at=? WHERE id=?",
+                    "result_count=?,plagiarism_enabled=?,plagiarism_max_distance=?,"
+                    "plagiarism_min_reranker_score=?,updated_at=? WHERE id=?",
                     (legacy["library_id"], legacy["enabled"], legacy["use_reranker"],
-                     legacy["candidate_count"], legacy["result_count"], _now(), context_id),
+                     legacy["candidate_count"], legacy["result_count"],
+                     legacy["plagiarism_enabled"], legacy["plagiarism_max_distance"],
+                     legacy["plagiarism_min_reranker_score"], _now(), context_id),
                 )
             # Older builds could write profile overrides without first writing
             # a chat_knowledge_config row. Always resync these two legacy tables
@@ -376,6 +395,13 @@ class ChatKnowledgeOperations:
         config["chat_id"] = chat_id
         config["enabled"] = bool(config["enabled"])
         config["use_reranker"] = bool(config["use_reranker"])
+        config["plagiarism_enabled"] = bool(config.get("plagiarism_enabled", 0))
+        config["plagiarism_max_distance"] = max(
+            0.0, min(2.0, float(config.get("plagiarism_max_distance", 0.20)))
+        )
+        config["plagiarism_min_reranker_score"] = max(
+            -100.0, min(100.0, float(config.get("plagiarism_min_reranker_score", 0.0)))
+        )
         config["result_count"] = max(1, min(1000, int(config.get("result_count", 10))))
         config["candidate_count"] = max(
             config["result_count"], min(1000, max(1, int(config.get("candidate_count", 30))))
@@ -414,6 +440,16 @@ class ChatKnowledgeOperations:
         )
         enabled = int(bool(payload.get("enabled")))
         use_reranker = int(bool(payload.get("use_reranker", True)))
+        plagiarism_enabled = int(bool(payload.get("plagiarism_enabled", False)))
+        try:
+            plagiarism_max_distance = float(payload.get("plagiarism_max_distance", 0.20))
+            plagiarism_min_reranker_score = float(payload.get("plagiarism_min_reranker_score", 0.0))
+        except (TypeError, ValueError) as exc:
+            raise ValueError("Plagiarism thresholds must be numeric values.") from exc
+        if not 0.0 <= plagiarism_max_distance <= 2.0:
+            raise ValueError("Maximum cosine distance must be between 0 and 2.")
+        if not -100.0 <= plagiarism_min_reranker_score <= 100.0:
+            raise ValueError("Minimum reranker score must be between -100 and 100.")
         ignored_foreign_profiles = 0
         ignored_unready_profiles = 0
 
@@ -422,8 +458,11 @@ class ChatKnowledgeOperations:
             context_id = str(context["id"])
             connection.execute(
                 "UPDATE retrieval_contexts SET library_id=?,enabled=?,use_reranker=?,candidate_count=?,"
-                "result_count=?,updated_at=? WHERE id=?",
-                (library_id, enabled, use_reranker, candidate_count, result_count, _now(), context_id),
+                "result_count=?,plagiarism_enabled=?,plagiarism_max_distance=?,"
+                "plagiarism_min_reranker_score=?,updated_at=? WHERE id=?",
+                (library_id, enabled, use_reranker, candidate_count, result_count,
+                 plagiarism_enabled, plagiarism_max_distance, plagiarism_min_reranker_score,
+                 _now(), context_id),
             )
             connection.execute(
                 "DELETE FROM retrieval_context_selection WHERE context_id=?", (context_id,)

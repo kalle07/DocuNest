@@ -6,7 +6,10 @@ import queue
 import threading
 from typing import Any
 from ..gpu_lifecycle import GPU_LIFECYCLE_LOCK
-from ..knowledge_common import DEFAULT_CHUNK_SIZE, DEFAULT_OVERLAP, KnowledgeDuplicateFilenameError, _normalise_parser_config
+from ..knowledge_common import (
+    DEFAULT_CHUNK_SIZE, DEFAULT_OVERLAP, MAX_SNIPPET_SIZE,
+    KnowledgeDuplicateFilenameError, _normalise_parser_config,
+)
 
 class IngestionJobsMixin:
     """Ingestion job submission, cancellation and shutdown lifecycle."""
@@ -69,8 +72,12 @@ class IngestionJobsMixin:
             operation_registry.raise_if_cancelled(operation_id)
         if filename_conflicts:
             raise KnowledgeDuplicateFilenameError(filename_conflicts)
-        if chunk_size < 1 or chunk_size > 10000 or chunk_overlap < 0 or chunk_overlap >= chunk_size:
-            raise ValueError("Chunk size must be 1–10,000 and overlap must be smaller than chunk size.")
+        if (chunk_size < 1 or chunk_size > MAX_SNIPPET_SIZE
+                or chunk_overlap < 0 or chunk_overlap >= chunk_size):
+            raise ValueError(
+                f"Chunk size must be 1–{MAX_SNIPPET_SIZE:,} and overlap must be "
+                "smaller than chunk size."
+            )
         self.store.set_setting("chunk_size", chunk_size)
         self.store.set_setting("chunk_overlap", chunk_overlap)
         parser_values, parser_cores, parser_hash = _normalise_parser_config(parser_config)

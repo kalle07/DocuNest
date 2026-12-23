@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from typing import Any
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
+
+from ..knowledge_common import DEFAULT_CHUNK_SIZE, DEFAULT_OVERLAP, MAX_SNIPPET_SIZE
 
 
 class KnowledgeModelRequest(BaseModel):
@@ -75,8 +77,15 @@ class KnowledgeIngestRequest(BaseModel):
     mode: str = Field(default="parse_and_embed", pattern="^(parse_and_embed|parse|embed)$")
     exclude_paths: list[str] = Field(default_factory=list, max_length=500)
     parser_config: dict[str, Any] = Field(default_factory=dict)
-    chunk_size: int = Field(default=1500, ge=1, le=10000)
-    chunk_overlap: int = Field(default=150, ge=0, le=9999)
+    chunk_size: int = Field(default=DEFAULT_CHUNK_SIZE, ge=1, le=MAX_SNIPPET_SIZE)
+    chunk_overlap: int = Field(default=DEFAULT_OVERLAP, ge=0, le=MAX_SNIPPET_SIZE - 1)
+
+    @model_validator(mode="after")
+    def validate_chunk_overlap(self) -> "KnowledgeIngestRequest":
+        """Reject overlap settings that cannot produce forward progress."""
+        if self.chunk_overlap >= self.chunk_size:
+            raise ValueError("Chunk overlap must be smaller than chunk size.")
+        return self
 
 
 class KnowledgeImportRenameRequest(BaseModel):
@@ -158,5 +167,8 @@ class KnowledgeChatSettingsRequest(BaseModel):
     use_reranker: bool = True
     candidate_count: int = Field(default=30, ge=1, le=1000)
     result_count: int = Field(default=10, ge=1, le=1000)
+    plagiarism_enabled: bool = False
+    plagiarism_max_distance: float = Field(default=0.20, ge=0.0, le=2.0)
+    plagiarism_min_reranker_score: float = Field(default=0.0, ge=-100.0, le=100.0)
     selection: list[dict[str, Any]] = Field(default_factory=list, max_length=5000)
     profiles: list[dict[str, Any]] = Field(default_factory=list, max_length=5000)

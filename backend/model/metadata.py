@@ -100,8 +100,8 @@ def _sequence(value: Any) -> list[Any] | None:
             return None
     return None
 
-def _is_enabled_metadata_value(value: Any) -> bool:
-    """Interpret MTP metadata conservatively; false/empty values are disabled."""
+def _is_enabled_metadata_value(value: Any) -> bool | None:
+    """Return True/False for recognizable flags, or None when value is unknown."""
     plain = _plain_value(value)
     if isinstance(plain, bool):
         return plain
@@ -109,16 +109,23 @@ def _is_enabled_metadata_value(value: Any) -> bool:
         return plain > 0
     if isinstance(plain, str):
         normalized = plain.strip().lower()
-        return normalized not in {
-            "", "false", "no", "off", "0", "none", "disabled", "unsupported"
-        }
+        if normalized in {"true", "yes", "on", "enabled", "supported", "present", "1"}:
+            return True
+        if normalized in {"", "false", "no", "off", "0", "none", "disabled", "unsupported", "absent"}:
+            return False
+        return None
     if isinstance(plain, (list, tuple)):
-        return any(_is_enabled_metadata_value(item) for item in plain)
+        states = [_is_enabled_metadata_value(item) for item in plain]
+        if any(state is True for state in states):
+            return True
+        if any(state is None for state in states):
+            return None
+        return False
     if isinstance(plain, Mapping):
         for key in ("enabled", "is_enabled", "supported", "present"):
             if key in plain:
                 return _is_enabled_metadata_value(plain[key])
-    return False
+    return None
 
 def _format_bytes(size: int) -> str:
     units = ("B", "KiB", "MiB", "GiB", "TiB")

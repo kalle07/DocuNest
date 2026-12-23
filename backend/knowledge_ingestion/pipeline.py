@@ -449,7 +449,23 @@ class IngestionPipelineMixin:
                             outcome.update(
                                 status=result["status"], document_id=result.get("document_id"),
                                 chunks=result.get("chunks", 0), text_path=str(text_path),
+                                vector_cleanup_pending=bool(result.get("vector_cleanup_pending")),
+                                vector_cleanup_queued=bool(result.get("vector_cleanup_queued")),
                             )
+                            if result.get("vector_cleanup_pending") and not result.get("vector_cleanup_queued"):
+                                report(
+                                    phase="warning", phase_completed=1, phase_total=1,
+                                    message=(
+                                        f"WARNING: {path.name} was indexed successfully, but obsolete "
+                                        "vector rows could not be deleted and the cleanup retry could not "
+                                        "be saved. Run vector maintenance after resolving the storage error."
+                                    ),
+                                    details={
+                                        "document_id": result.get("document_id"),
+                                        "vector_cleanup_pending": True,
+                                        "vector_cleanup_queued": False,
+                                    },
+                                )
                     except KnowledgeJobCancelled as exc:
                         outcome.update(status="cancelled", error=str(exc))
                         results.append(outcome)

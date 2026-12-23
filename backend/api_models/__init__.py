@@ -3,6 +3,7 @@
 from ..config import MAX_TOKENS
 
 from .chat import (
+    ChatAttachmentModeRequest,
     ChatRequest,
     QuerySuggestionsRequest,
     SystemPromptRequest,
@@ -59,6 +60,7 @@ from .knowledge import (
 
 __all__ = [
     "MAX_TOKENS",
+    "ChatAttachmentModeRequest",
     "ChatRequest",
     "QuerySuggestionsRequest",
     "SystemPromptRequest",

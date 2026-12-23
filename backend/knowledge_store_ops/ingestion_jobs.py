@@ -42,17 +42,59 @@ class IngestionJobOperations:
             "status", "total_items", "completed_items", "current_item", "message", "errors_json",
             "phase", "phase_completed", "phase_total", "rate_per_second", "elapsed_seconds", "details_json", "results_json",
         }
+        values = {key: value for key, value in values.items() if key in allowed}
         assignments, parameters = [], []
-        for key, value in values.items():
-            if key not in allowed:
-                continue
-            if key in {"errors_json", "details_json", "results_json"} and not isinstance(value, str):
-                value = json.dumps(value, ensure_ascii=False)
-            assignments.append(f"{key}=?")
-            parameters.append(value)
-        assignments.append("updated_at=?")
-        parameters.extend((_now(), job_id))
         with self._connection() as connection:
+            # Progress details are replaced frequently. Keep warning messages
+            # separately inside that JSON object so a later normal progress
+            # update cannot erase a warning before the UI polls the job again.
+            if "details_json" in values or values.get("phase") == "warning":
+                row = connection.execute(
+                    "SELECT details_json FROM index_jobs WHERE id=?", (job_id,)
+                ).fetchone()
+                try:
+                    current_details = json.loads(row["details_json"] or "{}") if row else {}
+                except (ValueError, TypeError):
+                    current_details = {}
+                if not isinstance(current_details, dict):
+                    current_details = {}
+
+                incoming_details = values.get("details_json", {})
+                if isinstance(incoming_details, str):
+                    try:
+                        incoming_details = json.loads(incoming_details)
+                    except (ValueError, TypeError):
+                        incoming_details = {}
+                if not isinstance(incoming_details, dict):
+                    incoming_details = {}
+                else:
+                    incoming_details = dict(incoming_details)
+
+                current_warnings = current_details.get("warnings")
+                warnings = (
+                    [str(item) for item in current_warnings if str(item).strip()]
+                    if isinstance(current_warnings, list) else []
+                )
+                incoming_warnings = incoming_details.get("warnings")
+                for warning in incoming_warnings if isinstance(incoming_warnings, list) else []:
+                    text = str(warning).strip()
+                    if text and text not in warnings:
+                        warnings.append(text)
+                message = str(values.get("message") or "").strip()
+                if values.get("phase") == "warning" or message.upper().startswith("WARNING:"):
+                    if message and message not in warnings:
+                        warnings.append(message)
+                if warnings:
+                    incoming_details["warnings"] = warnings[-100:]
+                values["details_json"] = incoming_details
+
+            for key, value in values.items():
+                if key in {"errors_json", "details_json", "results_json"} and not isinstance(value, str):
+                    value = json.dumps(value, ensure_ascii=False)
+                assignments.append(f"{key}=?")
+                parameters.append(value)
+            assignments.append("updated_at=?")
+            parameters.extend((_now(), job_id))
             connection.execute(f"UPDATE index_jobs SET {','.join(assignments)} WHERE id=?", parameters)
 
     def get_job(self, job_id: str) -> dict[str, Any] | None:

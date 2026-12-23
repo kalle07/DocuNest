@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Literal
+
 from pydantic import BaseModel, Field
 
 
@@ -26,3 +28,10 @@ class SystemPromptRequest(BaseModel):
     system_prompt: str = Field(default="", max_length=20_000)
     session_id: str = Field(default="default", min_length=1, max_length=128)
     model_revision: int | None = Field(default=None, ge=0)
+
+
+class ChatAttachmentModeRequest(BaseModel):
+    """Select full-text pinning or isolated temporary embedding."""
+
+    mode: Literal["pinned", "embedded"]
+    message: str | None = Field(default=None, max_length=100_000)

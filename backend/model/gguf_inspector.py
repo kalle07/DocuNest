@@ -329,9 +329,11 @@ def inspect_gguf_model(model_path: str | Path) -> dict[str, Any]:
     else:
         detected_moe_layer_count = None
         moe_layer_count_source = None
-    mtp_metadata_enabled = any(
+    mtp_metadata_states = [
         _is_enabled_metadata_value(value) for _, value in mtp_items
-    )
+    ]
+    mtp_metadata_enabled = any(state is True for state in mtp_metadata_states)
+    mtp_metadata_unknown = any(state is None for state in mtp_metadata_states)
     mtp_detected = mtp_metadata_enabled or bool(mtp_tensor_evidence)
     mtp_layers_key, mtp_layers_value = _first_value(
         flat, ("nextn_predict_layers", "next_n_predict_layers", "mtp_layer_count")
@@ -413,6 +415,8 @@ def inspect_gguf_model(model_path: str | Path) -> dict[str, Any]:
         mtp_status_parts.append(f"MTP tensor-name evidence: {len(mtp_tensor_evidence)} name(s)")
     if mtp_status_parts:
         mtp_status = "; ".join(mtp_status_parts)
+    elif mtp_items and mtp_metadata_unknown:
+        mtp_status = "MTP metadata present but value is unknown"
     elif mtp_items:
         mtp_status = "MTP metadata present but disabled"
     else:
@@ -487,6 +491,7 @@ def inspect_gguf_model(model_path: str | Path) -> dict[str, Any]:
         "mtp_detected": mtp_detected,
         "mtp_detection_status": mtp_status,
         "mtp_metadata_present": bool(mtp_items),
+        "mtp_metadata_value_unknown": mtp_metadata_unknown,
         "mtp_layers": mtp_layers,
         "mtp_layers_metadata_key": mtp_layers_key,
         "mtp_evidence": [

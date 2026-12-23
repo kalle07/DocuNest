@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 import hashlib
+import logging
 import os
 from pathlib import Path
 import re
@@ -13,6 +14,8 @@ from ..knowledge_common import (
     CHUNKER_VERSION, DEFAULT_CHUNK_SIZE, DEFAULT_OVERLAP,
     KnowledgeJobCancelled, _iter_chunks, _sha256_file_cancellable,
 )
+
+LOGGER = logging.getLogger(__name__)
 
 class IngestionIndexingMixin:
     """Text chunk embedding and atomic vector-index version management."""
@@ -102,6 +105,8 @@ class IngestionIndexingMixin:
         index_version = uuid.uuid4().hex
         old_version = previous_profile.get("active_index_version") if previous_profile else None
         table = None
+        vector_cleanup_pending = False
+        vector_cleanup_queued = False
         try:
             self.store.begin_index_profile(
                 document_id, embed_model, chunker_version, chunk_size, chunk_overlap, file_hash
@@ -109,6 +114,16 @@ class IngestionIndexingMixin:
             if cancel_event is not None and cancel_event.is_set():
                 raise KnowledgeJobCancelled("Embedding stopped before opening the vector index.")
             _db, table = self._vector_db()
+            try:
+                retry_result = self._retry_pending_index_version_cleanups(table)
+            except Exception:
+                LOGGER.exception("Could not retry previously pending vector cleanup; continuing with indexing.")
+                retry_result = {"cleaned": 0, "pending": -1}
+            if retry_result.get("pending"):
+                LOGGER.warning(
+                    "%s previously obsolete vector index version(s) still await cleanup.",
+                    retry_result["pending"],
+                )
             if cancel_event is not None and cancel_event.is_set():
                 raise KnowledgeJobCancelled("Embedding stopped before vector generation.")
             batch: list[dict[str, Any]] = []
@@ -274,8 +289,25 @@ class IngestionIndexingMixin:
                 try:
                     with self.vector_access_lock.write_lock():
                         table.delete(f"index_version = '{index_version}'")
-                except Exception:
-                    pass
+                except Exception as cleanup_exc:
+                    cleanup_queued = self._record_pending_index_version_cleanup(
+                        document_id, index_version, cleanup_exc
+                    )
+                    if not cleanup_queued and progress_callback:
+                        progress_callback(
+                            phase="warning", phase_completed=1, phase_total=1,
+                            message=(
+                                "WARNING: The failed index version could not be deleted, "
+                                "and its cleanup retry could not be saved. Run vector "
+                                "maintenance after resolving the storage error."
+                            ),
+                            details={
+                                "document_id": document_id,
+                                "index_version": index_version,
+                                "vector_cleanup_pending": True,
+                                "vector_cleanup_queued": False,
+                            },
+                        )
             # Existing vectors are retained physically; the previous active
             # metadata is restored when it is still valid, and otherwise the
             # document remains unavailable until a complete new version exists.
@@ -285,16 +317,26 @@ class IngestionIndexingMixin:
             try:
                 with self.vector_access_lock.write_lock():
                     table.delete(f"index_version = '{old_version}'")
-            except Exception:
-                # Obsolete versions are harmless: searches filter the active version.
-                pass
+            except Exception as cleanup_exc:
+                # The new version is already active. Queue exact old-version cleanup;
+                # active-version filtering keeps these rows out of retrieval.
+                vector_cleanup_queued = self._record_pending_index_version_cleanup(
+                    document_id, str(old_version), cleanup_exc
+                )
+                vector_cleanup_pending = True
         if getattr(self, "registry_enabled", False):
             self.store.set_embedder_dimension(embed_model, dimension)
             self.store.set_embedder_setting(embed_model, "indexed_embedder_identity", embed_model)
         else:
             self.store.set_setting("embedding_dimension", dimension)
             self.store.set_setting("indexed_embedder_identity", embed_model)
-        return {"document_id": document_id, "status": "indexed", "chunks": chunk_count}
+        return {
+            "document_id": document_id,
+            "status": "indexed",
+            "chunks": chunk_count,
+            "vector_cleanup_pending": vector_cleanup_pending,
+            "vector_cleanup_queued": vector_cleanup_queued,
+        }
 
     def _validate_indexing_input(
         self, text_path: Path, source_path: Path, cancel_event: threading.Event | None,

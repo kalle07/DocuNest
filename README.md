@@ -1,6 +1,6 @@
 
 <b>Do you have countless PDF and text files but can’t find what you need?
-Let DocuNest do the reading and find the answers for you!
+Let DocuVela do the reading and find the answers for you!
 Chat with your own AI, search through your documents and get answers in a matter of seconds.
 Your AI. Your documents. Your computer. Your knowledge! All stored locally. </b><br>
 This app is similar to JanAi, LM-Studio, Anything-LM and Koboldcpp, but focuses only/exclusively on Talk2DOC!<br>
@@ -16,7 +16,7 @@ https://github.com/kalle07/DocuNest/releases/download/alpha-1/DocuNest-Setup-1.0
 The ‘Code’ also focuses on Windows – sorry, those days of it being exclusively for Linux are over ^^ Just joking, but if I don’t have it, I’m not going to promote it either.<br>
 This project is linked to SimpleRAG (private for now) – which, whilst being more compatible with other platforms and is based on a different GUI concept.<br><br>
 
-# DocuNest — First-Use Guide
+# DocuVela — First-Use Guide
 <img width="128" height="128" alt="grafik" src="https://github.com/user-attachments/assets/3b36b255-0a5d-4cfd-b7b3-1d2e39a7dec6" />
 
 DocuNest lets you chat with a local GGUF language model and, optionally, retrieve information from your own PDF and TXT documents. The language model, embedding model and documents are managed separately.
@@ -38,7 +38,7 @@ If you’d prefer to do it manually, follow steps 1–7.
 
 ## 1. Installer
 
-1. Install wherever you want to keep Docunest, for example `c:\Program Files\Docunest` for program files.
+1. Install wherever you want to keep DocuVela, for example `c:\Program Files\Docunest` for program files.
 The APP creates a second folder in `%USERPROFILE%\AppData\Local\DocuNest` here are stored all setups, chats and models.
 
 These are suggested locations, not a requirement. You can store models elsewhere and select them with the **Browse** or **Open GGUF...** buttons.
@@ -59,10 +59,10 @@ You need these model types, suggestion:
 Use **GGUF** files for these models. An embedding model is not a chat model, and a reranker is not a replacement for an embedding model. Make sure the repository provides the correct model type and a GGUF version compatible with llama.cpp.
 
 
-## 3. Start Docunest and load the chat model (first starts automatic and is automatic registered)
+## 3. Start DocuVela and load the chat model (first starts automatic and is automatic registered)
 
-1. Double-click `Docunest.exe`.
-2. Docunest starts its local web interface and opens it in your browser. Keep the application running while you use the browser interface.
+1. Double-click `DocuVela.exe`.
+2. DocuVela starts its local web interface and opens it in your browser. Keep the application running while you use the browser interface.
 3. In the top-left area, click **Open GGUF...**.
 4. Select your chat / instruct model, for example the file in `models\llm\`.
 5. Wait until the model is loaded. The top-left status should no longer say **Model unloaded**.
@@ -76,7 +76,7 @@ Open **Knowledge** in the left sidebar. The Knowledge window contains the embedd
 In the **Embedding model** section:
 
 1. Click **Browse** and select your embedding GGUF file.
-2. Click **Register GGUF** to register the embedding model. Docunest uses this registration for its embedding database/library. Select the registered entry in the **Registered embedder** dropdown when needed.
+2. Click **Register GGUF** to register the embedding model. DocuVela uses this registration for its embedding database/library. Select the registered entry in the **Registered embedder** dropdown when needed.
 3. Load the embedding model with **Load-GPU** or **Load-CPU**. Use **Load-GPU** when you want embedding work on the GPU and sufficient GPU memory is available. Use **Load-CPU** when you prefer or need CPU processing.
 4. Check the status text below the controls. It should indicate that the embedding model is loaded.
 

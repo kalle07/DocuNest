@@ -113,7 +113,7 @@ In the **Selected files** section:
 3. Click **Add PDF/TXT files** to select individual files, or **Add folder** to add files from a folder. You can also drag PDF or TXT files into the table.
 4. Check the file list and make sure the intended files are present.
 
-Docunest copies imported files into its own imports area. The original files are left untouched.
+DocuVela copies imported files into its own imports area. The original files are left untouched.
 
 The table displays processing information such as pages, progress, status, word count, images, drawings and formulas, where applicable.
 
@@ -127,7 +127,7 @@ For a first import, use **PARSE AND EMBED**.
 
 The initial chunk settings are **Chunk size (characters): 1500** and **Overlap (characters): 150** in the shown interface. Leave these values unchanged for your first test; you can tune them later if you have a reason to do so.
 
-Click **PARSE AND EMBED** and let the job finish. Do not close Docunest while the job is running. When processing is complete, the documents should appear in the library contents with their chunk counts. You can take a look at the convertet pdf via small icon next to the document.
+Click **PARSE AND EMBED** and let the job finish. Do not close DocuVela while the job is running. When processing is complete, the documents should appear in the library contents with their chunk counts. You can take a look at the convertet pdf via small icon next to the document.
 
 ## 9. Enable Knowledge in Chat (ON/OFF)
 
@@ -135,7 +135,7 @@ Return to the Chat screen using the close button in the Knowledge window (or cli
 
 1. In the Knowledge area at the bottom of the left sidebar, turn **Knowledge** **On**.
 2. Select the same library you used when importing the documents.
-3. Expand the topic/file tree and select the topics or documents you want Docunest to search. This lets you limit retrieval to relevant material.
+3. Expand the topic/file tree and select the topics or documents you want DocuVela to search. This lets you limit retrieval to relevant material.
 4. Start a **New chat** for your first test, or use an existing conversation.
 5. Ask a question that can be answered from the imported documents.
 <b></b>-> turn **Knowledge** **OFF**, if you only want to chat with the model or using content already in the chat!</b>

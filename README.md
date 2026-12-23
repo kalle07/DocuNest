@@ -19,7 +19,7 @@ This project is linked to SimpleRAG (private for now) – which, whilst being mo
 # DocuVela — First-Use Guide
 <img width="128" height="128" alt="grafik" src="https://github.com/user-attachments/assets/3b36b255-0a5d-4cfd-b7b3-1d2e39a7dec6" />
 
-DocuNest lets you chat with a local GGUF language model and, optionally, retrieve information from your own PDF and TXT documents. The language model, embedding model and documents are managed separately.
+DocuVela lets you chat with a local GGUF language model and, optionally, retrieve information from your own PDF and TXT documents. The language model, embedding model and documents are managed separately.
 
 This guide takes you from the first launch to your first question using your documents.
 

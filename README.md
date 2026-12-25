@@ -13,7 +13,7 @@ https://github.com/kalle07/InvenLens/releases/download/alpha-101/InvenLens-Setup
 **EXE install ONLY FOR WINDOWS 10+ Nvidia and AMD GPU, VulKan**<br>
 https://github.com/kalle07/InvenLens/releases/download/alpha-101/InvenLens-Setup-1.0.1-vulkan.exe<br>
 <br>
-A few tips to get you started: The memory storage is set up so that you can retrieve your document from a chat around three to six times, should you need the chat history – I’d recommend deleting the chat or creating a new one each time you make a new request. OC you can raise up models memory (context size) need more Vram. It is not currently possible to summarise a document that cannot be pinned. Put simply, it’s as if you were asking: "Find the 10 most important chunks in my document that cover my question." (one chunk ~2000 character).<br>
+A few tips to get you started: The memory storage is set up so that you can retrieve your document from a chat around two to three times, should you need the chat history – I’d recommend deleting the chat or creating a new one each time you make a new request. OC you can raise up models memory (context size) but need more Vram. It is not currently possible to summarise a document that cannot be pinned. Put simply, it’s as if you were asking: "Find the 10 most important chunks in my document that cover my question." (one chunk ~2000 character).<br>
 <br>
 
 The ‘Code’ also focuses on Windows – sorry, those days of it being exclusively for Linux are over ^^ Just joking, but if I don’t have it, I’m not going to promote it either.<br>

@@ -219,6 +219,25 @@ Loading a chat model alone does not index your PDFs. Adding PDFs alone does not 
 
 ---
 
+Based on:<br>
+llama.cpp / llama-cpp-python	- Local GGUF model inference, chat, embeddings and reranking<br>
+PyMuPDF	PDF - reading, text extraction, page processing, images, drawings and formulas<br>
+LanceDB	- Persistent vector database and semantic retrieval<br>
+PyArrow	- Columnar data structures and vector database schemas<br>
+NumPy	- Vector calculations and similarity operations<br>
+SQLite - Document metadata, topics, libraries, settings and relationships<br>
+FastAPI	- Local backend API and application services<br>
+Uvicorn	- Runs the local FastAPI server<br>
+Pydantic - API data models and request validation<br>
+<br>
+Thx to JamePeng for the Backend<br>
+https://github.com/JamePeng/llama-cpp-python<br>
+
+PDF Parser<br>
+https://github.com/kalle07/pdf2txt-parser<br>
+
+---
+
 ## Disclaimer
 
 This project was developed using a combination of my brain, and problem-solving, with assistance from both local and online AI models.

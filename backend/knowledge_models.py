@@ -716,7 +716,7 @@ class KnowledgeModelMixin:
         # for a model the user deliberately selected.
         candidates: list[Path] = []
         # Preserve only an explicitly selected absolute custom model path.
-        # Relative project/CWD paths are not searched in DocuVela.
+        # Relative project/CWD paths are not searched in InvenLens.
         if isinstance(saved, str) and saved.strip():
             saved_path = Path(saved).expanduser()
             if saved_path.is_absolute():

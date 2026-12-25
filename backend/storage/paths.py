@@ -1,9 +1,9 @@
-"""Canonical per-user DocuVela storage locations.
+"""Canonical per-user InvenLens storage locations.
 
-DocuVela uses a clean application data root. It does not discover, migrate,
+InvenLens uses a clean application data root. It does not discover, migrate,
 read, or fall back to folders belonging to a previous installation identity or
 older project copies. A custom root can be explicitly selected with
-``DOCUVELA_DATA_DIR``.
+``INVENLENS_DATA_DIR``.
 """
 
 from __future__ import annotations
@@ -12,9 +12,9 @@ import os
 from pathlib import Path
 from typing import Mapping
 
-APP_FOLDER_NAME = "DocuVela"
+APP_FOLDER_NAME = "InvenLens"
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
-DATA_DIR_ENV = "DOCUVELA_DATA_DIR"
+DATA_DIR_ENV = "INVENLENS_DATA_DIR"
 
 
 def _default_user_data_root(env: Mapping[str, str], home: Path) -> Path:
@@ -37,7 +37,7 @@ def resolve_app_data_dir(
     env: Mapping[str, str] | None = None,
     home: Path | None = None,
 ) -> Path:
-    """Return and create only the canonical DocuVela user-data directory.
+    """Return and create only the canonical InvenLens user-data directory.
 
     ``project_root`` is retained as an ignored compatibility argument for
     callers/tests; it is never scanned and no project-local data is migrated.

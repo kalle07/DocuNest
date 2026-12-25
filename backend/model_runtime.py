@@ -686,7 +686,7 @@ def ensure_chat_model_loaded(application: FastAPI) -> dict[str, Any]:
         unpublished_model = getattr(application.state, "unpublished_model", None)
         if unpublished_model is not None:
             raise RuntimeError(
-                "A previous chat model could not be safely released. Restart DocuVela "
+                "A previous chat model could not be safely released. Restart InvenLens "
                 "before loading another chat model."
             )
 

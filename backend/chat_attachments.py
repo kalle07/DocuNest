@@ -181,7 +181,7 @@ def calculate_chat_context_budget(
 
 
 def _parse_pdf_to_text(pdf_path: Path, output_dir: Path) -> Path:
-    """Convert one dropped PDF with DocuVela's integrated PDF parser."""
+    """Convert one dropped PDF with InvenLens's integrated PDF parser."""
     from .pdf_parser.converter import ConversionConfig, PDFConverter
 
     output_dir.mkdir(parents=True, exist_ok=True)

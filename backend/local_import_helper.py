@@ -24,13 +24,13 @@ def helper_state_root(env=None, home: Path | None = None) -> Path:
     environment = os.environ if env is None else env
     user_home = Path.home() if home is None else Path(home)
     if environment.get("LOCALAPPDATA"):
-        root = Path(environment["LOCALAPPDATA"]) / "DocuVela"
+        root = Path(environment["LOCALAPPDATA"]) / "InvenLens"
     elif environment.get("APPDATA"):
-        root = Path(environment["APPDATA"]) / "DocuVela"
+        root = Path(environment["APPDATA"]) / "InvenLens"
     elif environment.get("XDG_DATA_HOME"):
-        root = Path(environment["XDG_DATA_HOME"]).expanduser() / "DocuVela"
+        root = Path(environment["XDG_DATA_HOME"]).expanduser() / "InvenLens"
     else:
-        root = user_home / ".local" / "share" / "DocuVela"
+        root = user_home / ".local" / "share" / "InvenLens"
     return root / _HELPER_RELATIVE_PATH
 
 

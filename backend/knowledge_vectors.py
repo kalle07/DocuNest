@@ -321,6 +321,46 @@ class KnowledgeVectorMixin:
             return maintenance
 
 
+    def reset_active_embedder_vector_table(self, embedding_model: str) -> dict[str, Any]:
+        """Drop only the active embedder's chunks table before a full rebuild.
+
+        Callers must invalidate SQLite index-profile activation first. The table
+        is recreated lazily with the current Arrow schema by ``_vector_db``.
+        """
+        identity = str(embedding_model or "").strip()
+        active_identity = str(
+            getattr(self, "embedder_identity", None)
+            or (self._model_identity(self.embedder_path) if self.embedder_path else "")
+        )
+        if not identity or identity != active_identity:
+            raise RuntimeError(
+                "Refresh can only replace the vector table belonging to the currently loaded embedder."
+            )
+
+        dropped = False
+        with self.vector_access_lock.write_lock(), self._vector_db_lock:
+            db = self._vector_db_connection
+            if db is None and self.vector_path.is_dir():
+                import lancedb
+                db = lancedb.connect(str(self.vector_path))
+                self._vector_db_connection = db
+            if db is not None:
+                names = db.table_names() if hasattr(db, "table_names") else db.list_tables()
+                if "chunks" in names:
+                    db.drop_table("chunks")
+                    dropped = True
+            self._chunks_table = None
+            self._vector_db_loaded_at_startup = False
+
+        # The table is a complete rebuild target. Old retry records and ANN
+        # counts refer to rows that no longer exist and must not survive it.
+        self._save_pending_index_version_cleanups([])
+        self._set_vector_setting("ann_indexed_row_count", 0)
+        self._set_vector_setting("ann_index_updated_at", "")
+        self._set_vector_setting("ann_index_type", "")
+        return {"table_dropped": dropped, "vector_path": str(self.vector_path)}
+
+
     def _vector_db(self) -> tuple[Any, Any]:
         """Return the chunks table, coordinating first-time table creation."""
         try:

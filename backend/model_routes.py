@@ -194,8 +194,29 @@ def status(request: Request, session_id: str = "default") -> dict[str, Any]:
         if load_status in {"loading", "unloading"}
         else getattr(request.app.state, "load_elapsed_seconds", 0.0)
     )
+    startup_finished = getattr(request.app.state, "startup_model_restore_finished", None)
+    if startup_finished is not None:
+        startup_models_ready = bool(startup_finished.is_set())
+    else:
+        startup_thread = getattr(request.app.state, "knowledge_model_startup_thread", None)
+        startup_models_ready = startup_thread is None or not startup_thread.is_alive()
+    startup_restore_status = dict(
+        getattr(request.app.state, "startup_model_restore_status", {}) or {}
+    )
+    if not startup_restore_status:
+        startup_restore_status = {
+            "status": "completed" if startup_models_ready else "loading",
+            "message": (
+                "Initial model restoration is complete."
+                if startup_models_ready else "Initial model restoration is still running."
+            ),
+            "models": {},
+        }
+
     return {
         "loaded": model is not None and load_status == "ready",
+        "startup_models_ready": startup_models_ready,
+        "startup_model_restore_status": startup_restore_status,
         "load_status": load_status,
         "load_phase": getattr(request.app.state, "load_phase", "idle"),
         "load_operation_id": getattr(request.app.state, "load_operation_id", None),
@@ -341,7 +362,7 @@ def analyze_model_endpoint(
 
                 remember_model_location("chat", model_path)
             except (OSError, RuntimeError, ValueError):
-                logging.getLogger("docuvela.models").exception(
+                logging.getLogger("invenlens.models").exception(
                     "Could not remember the selected chat-model location: %s", model_path
                 )
 
@@ -985,7 +1006,7 @@ def unload_all_models_endpoint(request: Request) -> dict[str, Any]:
     except HTTPException:
         raise
     except Exception as exc:
-        logger = logging.getLogger("docuvela.models")
+        logger = logging.getLogger("invenlens.models")
         logger.exception("Unload-all operation failed.")
         raise HTTPException(
             status_code=500,

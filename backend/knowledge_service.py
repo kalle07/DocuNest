@@ -151,7 +151,7 @@ class KnowledgeService(
         except (OSError, RuntimeError, ValueError, KeyError):
             import logging
 
-            logging.getLogger("docuvela.models").exception(
+            logging.getLogger("invenlens.models").exception(
                 "Could not remember the selected embedding-model location."
             )
         return {key: value for key, value in result.items() if key != "metadata"}

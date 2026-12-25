@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from contextlib import asynccontextmanager
 import hmac
+import logging
 import os
 import threading
 import time
@@ -133,6 +134,56 @@ STATIC_DIR = FRONTEND_DIR / "static"
 sessions = SessionStore()
 # LibraryTransferRequest retains copy_item: bool = False in api_models.session.
 
+def _restore_startup_models_with_readiness(
+    application: FastAPI, knowledge_service: object,
+) -> dict[str, dict[str, object]]:
+    """Restore the chat, embedder and reranker models, publishing terminal readiness."""
+    application.state.startup_model_restore_status = {
+        "status": "loading",
+        "message": "Loading the configured chat, embedder and reranker models…",
+        "models": {},
+    }
+    try:
+        knowledge_status = _restore_knowledge_models_on_startup(application, knowledge_service)
+        model_status: dict[str, dict[str, object]] = {
+            "chat": dict(getattr(application.state, "default_chat_model_restore_status", {}) or {})
+        }
+        model_status.update({
+            str(key): dict(value)
+            for key, value in (knowledge_status or {}).items()
+            if isinstance(value, dict)
+        })
+        application.state.startup_model_restore_status = {
+            "status": "completed",
+            "message": "Initial model restoration reached a terminal state.",
+            "models": model_status,
+        }
+        return knowledge_status
+    except Exception as exc:
+        logging.getLogger(__name__).exception("Initial model restoration failed.")
+        knowledge_model_status = getattr(knowledge_service, "startup_model_status", {}) or {}
+        model_status = {
+            "chat": dict(getattr(application.state, "default_chat_model_restore_status", {}) or {})
+        }
+        model_status.update({
+            str(key): dict(value)
+            for key, value in knowledge_model_status.items()
+            if isinstance(value, dict)
+        })
+        application.state.startup_model_restore_status = {
+            "status": "failed",
+            "message": f"{type(exc).__name__}: {exc}",
+            "models": model_status,
+        }
+        # Readiness is still terminal: the UI can start the optional inbox and
+        # surface model-specific errors separately instead of waiting forever.
+        return {}
+    finally:
+        finished = getattr(application.state, "startup_model_restore_finished", None)
+        if finished is not None:
+            finished.set()
+
+
 def _request_shutdown_cancellation(application: FastAPI) -> list[dict[str, object]]:
     """Signal active operations before application teardown waits on workers.
 
@@ -205,9 +256,16 @@ async def lifespan(application: FastAPI):
     application.state.lifecycle_lock = threading.RLock()
     _ensure_generation_runtime(application)
     # Restore knowledge models at their last explicitly selected placement.
-    # No automatic CPU fallback or device migration is performed.
+    # No automatic CPU fallback or device migration is performed. The event
+    # becomes terminal even when one or more configured models are unavailable.
+    application.state.startup_model_restore_finished = threading.Event()
+    application.state.startup_model_restore_status = {
+        "status": "pending",
+        "message": "Waiting for initial model restoration.",
+        "models": {},
+    }
     application.state.knowledge_model_startup_thread = threading.Thread(
-        target=_restore_knowledge_models_on_startup,
+        target=_restore_startup_models_with_readiness,
         args=(application, knowledge),
         name="knowledge-model-startup",
         daemon=True,
@@ -215,7 +273,7 @@ async def lifespan(application: FastAPI):
     application.state.knowledge_model_startup_thread.start()
 
     print(
-        "Browser server is available. DocuVela automatically loads the built-in "
+        "Browser server is available. InvenLens automatically loads the built-in "
         "LFM3, BGE-M3 and BGE reranker GGUF files when their expected filenames "
         "are present in the per-user model folders."
     )
@@ -306,11 +364,11 @@ async def lifespan(application: FastAPI):
 
         if cleanup_errors:
             print(
-                "\nDocuVela shutdown finished with cleanup warning(s). "
+                "\nInvenLens shutdown finished with cleanup warning(s). "
                 "See the runtime log for details."
             )
         else:
-            print("\nDocuVela shutdown complete. All loaded models were unloaded.")
+            print("\nInvenLens shutdown complete. All loaded models were unloaded.")
 
 app = FastAPI(
     title="Local GGUF Chat",

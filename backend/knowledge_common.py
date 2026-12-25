@@ -55,8 +55,8 @@ class KnowledgeDuplicateFilenameError(ValueError):
         self.conflicts = conflicts
         names = ", ".join(sorted({str(item.get("file_name") or "file") for item in conflicts}))
         super().__init__(
-            f"Duplicate file name in the destination topic: {names}. "
-            "Rename the selected file or choose a topic where that name does not exist."
+            f"A file named {names} already exists in the destination topic. "
+            "Choose whether to create a separate copy or overwrite the existing managed file."
         )
 
 

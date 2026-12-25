@@ -1,4 +1,4 @@
-"""Optional downloads for the three recommended DocuVela GGUF files."""
+"""Optional downloads for the three recommended InvenLens GGUF files."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from .model_paths import KNOWLEDGE_MODELS_DIR, LLM_MODELS_DIR
 
 @dataclass(frozen=True, slots=True)
 class SuggestedModel:
-    """A model suggested in the DocuVela first-run control window."""
+    """A model suggested in the InvenLens first-run control window."""
 
     key: str
     title: str
@@ -80,7 +80,7 @@ ProgressCallback = Callable[[int, int], None]
 
 
 class DownloadCancelledError(RuntimeError):
-    """Raised when a DocuVela model download is cancelled by the user."""
+    """Raised when a InvenLens model download is cancelled by the user."""
 
 
 def suggested_model(key: str) -> SuggestedModel:
@@ -116,7 +116,7 @@ def download_suggested_model(
     request = Request(
         model.download_url,
         headers={
-            "User-Agent": "DocuVela/1.0 (local GGUF model downloader)",
+            "User-Agent": "InvenLens/1.0 (local GGUF model downloader)",
             "Accept": "application/octet-stream",
         },
     )

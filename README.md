@@ -25,7 +25,7 @@ InvenLens lets you chat with a local GGUF language model and, optionally, retrie
 This guide takes you from the first launch to your first question using your documents.
 
 <img width="1942" height="1254" alt="grafik" src="https://github.com/user-attachments/assets/73999004-3504-4cc4-bc10-62c23321e6a4" />
-<br>
+<br>-
 <img width="1968" height="1208" alt="grafik" src="https://github.com/user-attachments/assets/8397baeb-4469-4544-8137-2fa8a3d75582" />
 <br>
 

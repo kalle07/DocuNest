@@ -9,7 +9,7 @@ import time
 from typing import Any
 from ..knowledge_common import (
     DEFAULT_CHUNK_SIZE, DEFAULT_OVERLAP, KnowledgeJobCancelled,
-    _normalise_parser_config, _sha256_file_cancellable, _stable_document_id,
+    _normalise_parser_config, _sha256_file_cancellable,
 )
 
 class IngestionPipelineMixin:
@@ -20,6 +20,7 @@ class IngestionPipelineMixin:
         mode: str = "parse_and_embed", parser_config: dict[str, Any] | None = None,
         cancel_event: threading.Event | None = None,
         chunk_size: int = DEFAULT_CHUNK_SIZE, chunk_overlap: int = DEFAULT_OVERLAP,
+        refresh_options: dict[str, Any] | None = None,
     ) -> None:
         # Serialize the queued -> running transition with cancel_ingestion().
         with self._jobs_lock:
@@ -36,8 +37,10 @@ class IngestionPipelineMixin:
                 phase_total=len(plan),
                 message=f"Starting {mode.replace('_', ' ')} for {len(plan)} source(s).",
             )
+        refresh_mode = bool(refresh_options and refresh_options.get("enabled"))
         self._set_ingestion_operation_phase(
-            job_id, "ingestion_starting", f"Starting {mode.replace('_', ' ')} ingestion."
+            job_id, "ingestion_starting",
+            "Starting full document refresh." if refresh_mode else f"Starting {mode.replace('_', ' ')} ingestion.",
         )
 
         errors: list[str] = []
@@ -45,9 +48,24 @@ class IngestionPipelineMixin:
         indexed = parsed = unchanged = 0
         total_started = time.perf_counter()
         embedding_summary: dict[str, Any] = {}
+        refresh_reset_summary: dict[str, Any] = {}
+        embedding_started: float | None = None
+        embedding_completed_chunks = 0
+        embedding_seconds_total = 0.0
+        write_seconds_total = 0.0
 
         try:
             with self.library_switch_lock, self.index_lock:
+                if refresh_mode:
+                    target_embedder = str(refresh_options.get("embedder_id") or "")
+                    current_embedder = str(
+                        self.embedder_identity or self._model_identity(self.embedder_path)
+                    )
+                    if self.embedder is None or not target_embedder or current_embedder != target_embedder:
+                        raise RuntimeError(
+                            "The loaded embedder no longer matches the library's assigned embedder. "
+                            "Activate the library and retry Refresh all documents."
+                        )
                 batch_pdf_paths: dict[str, Path] = {}
                 batch_pdf_errors: dict[str, str] = {}
                 selected_pdfs = list(dict.fromkeys(
@@ -79,7 +97,7 @@ class IngestionPipelineMixin:
                     batch_pdf_paths, batch_pdf_errors = self._convert_pdfs(
                         selected_pdfs, progress_callback=report_batch,
                         parser_config=parser_config, cancel_event=cancel_event,
-                        force_reparse=(mode == "parse"),
+                        force_reparse=(mode == "parse" or refresh_mode),
                     )
                 elif mode == "parse_and_embed" and len(selected_pdfs) == 1:
                     single_pdf = selected_pdfs[0]
@@ -100,6 +118,7 @@ class IngestionPipelineMixin:
                         batch_pdf_paths[str(single_pdf)] = self._convert_pdf(
                             single_pdf, progress_callback=report_single_pdf,
                             parser_config=parser_config, cancel_event=cancel_event,
+                            force_reparse=refresh_mode,
                         )
                     except Exception as exc:
                         batch_pdf_errors[str(single_pdf)] = f"{type(exc).__name__}: {exc}"
@@ -131,6 +150,7 @@ class IngestionPipelineMixin:
                                     str(source_path), str(text_path), library_id, topic_id,
                                     str(source_path), parser_hash, parsed_sha256=parsed_hash,
                                     source_sha256=_sha256_file_cancellable(source_path, cancel_event),
+                                    add_reference=not refresh_mode,
                                 )
                                 source_stat = source_path.stat()
                                 text_stat = text_path.stat()
@@ -146,6 +166,15 @@ class IngestionPipelineMixin:
                         except Exception as exc:
                             batch_pdf_errors[key] = f"Could not register parsed TXT: {type(exc).__name__}: {exc}"
 
+                if refresh_mode and batch_pdf_errors:
+                    failures = "; ".join(
+                        f"{Path(path).name}: {error}" for path, error in sorted(batch_pdf_errors.items())
+                    )
+                    raise RuntimeError(
+                        "Refresh stopped before replacing the vector database because PDF parsing failed: "
+                        f"{failures}"
+                    )
+
                 prepared_items: dict[str, dict[str, Any]] = {}
                 preflight_errors: dict[str, str] = {}
                 total_embedding_chunks = 0
@@ -156,7 +185,13 @@ class IngestionPipelineMixin:
                     self.embedder_identity or self._model_identity(self.embedder_path)
                     if self.embedder_path else ""
                 )
-                chunker_version = f"char-window-{chunk_size}-overlap-{chunk_overlap}-v1"
+                refresh_profiles_by_path = (
+                    refresh_options.get("chunk_profiles_by_path", {}) if refresh_mode else {}
+                )
+                default_profile_paths = {
+                    str(item).casefold()
+                    for item in (refresh_options.get("default_profile_paths") or [])
+                } if refresh_mode else set()
 
                 if mode != "parse":
                     # Count all chunks before the first embedder call. The
@@ -169,8 +204,13 @@ class IngestionPipelineMixin:
                         message=f"Counting chunks in {len(plan)} selected file(s) before embedding.",
                         details_json={
                             "mode": mode, "embedding_scope": "file" if len(plan) == 1 else "job",
-                            "embedding_file_count": len(plan), "chunk_size": chunk_size,
-                            "chunk_overlap": chunk_overlap,
+                            "embedding_file_count": len(plan),
+                            "chunk_settings_source": (
+                                "saved_per_file_profiles_with_default_fallbacks"
+                                if refresh_mode and refresh_options.get("default_profile_paths")
+                                else "saved_per_file_profiles" if refresh_mode else "current_form_settings"
+                            ),
+                            **({} if refresh_mode else {"chunk_size": chunk_size, "chunk_overlap": chunk_overlap}),
                         },
                     )
 
@@ -224,18 +264,55 @@ class IngestionPipelineMixin:
                                 raise ValueError(
                                     f"No extractable text found in {source_path.name}; scanned PDFs need OCR first."
                                 )
-                            step = chunk_size - chunk_overlap
-                            file_chunks = (len(text) + step - 1) // step
+                            default_profile_used = False
+                            if refresh_mode:
+                                saved_profiles = refresh_profiles_by_path.get(key.casefold()) or []
+                                if not saved_profiles:
+                                    # Be defensive for queued/legacy refresh jobs:
+                                    # documents without persisted profiles use the
+                                    # same defaults as a new document ingestion.
+                                    saved_profiles = [{
+                                        "chunk_size": DEFAULT_CHUNK_SIZE,
+                                        "chunk_overlap": DEFAULT_OVERLAP,
+                                    }]
+                                    default_profile_used = True
+                                elif key.casefold() in default_profile_paths:
+                                    default_profile_used = True
+                                profiles: list[dict[str, int]] = []
+                                for saved_profile in saved_profiles:
+                                    profile_size = int(saved_profile["chunk_size"])
+                                    profile_overlap = int(saved_profile["chunk_overlap"])
+                                    if profile_size < 1 or profile_overlap < 0 or profile_overlap >= profile_size:
+                                        raise ValueError(
+                                            f"Invalid saved chunk settings: {profile_size}/{profile_overlap}."
+                                        )
+                                    step = profile_size - profile_overlap
+                                    profile_chunks = (len(text) + step - 1) // step
+                                    profiles.append({
+                                        "chunk_size": profile_size,
+                                        "chunk_overlap": profile_overlap,
+                                        "chunk_count": profile_chunks,
+                                    })
+                            else:
+                                step = chunk_size - chunk_overlap
+                                file_chunks = (len(text) + step - 1) // step
+                                profiles = [{
+                                    "chunk_size": chunk_size,
+                                    "chunk_overlap": chunk_overlap,
+                                    "chunk_count": file_chunks,
+                                }]
+                            file_chunks = sum(int(profile["chunk_count"]) for profile in profiles)
                             file_hash = _sha256_file_cancellable(text_path, cancel_event)
-                            document_id = _stable_document_id(str(source_path))
-                            # Every explicit user selection is a refresh request.
-                            # Re-count and re-embed even when a ready profile with
-                            # the same path/chunker settings already exists.
+                            # Every explicit selection is reindexed. Full refresh
+                            # uses all saved profiles, or the standard defaults if
+                            # metadata is missing; global form settings are ignored.
                             item = {
                                 "source_path": source_path, "source_type": source_type,
                                 "pdf_path": pdf_path, "text_path": text_path,
                                 "text_characters": len(text), "file_hash": file_hash,
-                                "chunk_count": file_chunks, "needs_embedding": True,
+                                "chunk_count": file_chunks, "profiles": profiles,
+                                "used_default_chunk_profile": default_profile_used,
+                                "needs_embedding": True,
                             }
                             prepared_items[key] = item
                             total_text_characters += len(text)
@@ -252,6 +329,56 @@ class IngestionPipelineMixin:
                             job_id, "chunk_counting", f"Counting chunks in {source_item.name}."
                         )
 
+                    if refresh_mode:
+                        if preflight_errors or len(prepared_items) != len(plan):
+                            failures = "; ".join(
+                                f"{Path(path).name}: {error}"
+                                for path, error in sorted(preflight_errors.items())
+                            )
+                            raise RuntimeError(
+                                "Refresh stopped before replacing the vector database because one or more "
+                                "documents could not be prepared with their effective per-file chunk settings. "
+                                f"{failures}"
+                            )
+                        if cancel_event is not None and cancel_event.is_set():
+                            raise KnowledgeJobCancelled("Refresh cancelled before replacing the vector database.")
+
+                        # All current-parser outputs and every effective per-file
+                        # chunk profile (saved or default) have been checked before the old vector table is
+                        # made unavailable. The table is then recreated lazily
+                        # with the current LanceDB schema and active embedder.
+                        invalidation = self.store.invalidate_embedder_index_profiles(embedding_model)
+                        reset_result = self.reset_active_embedder_vector_table(embedding_model)
+                        refresh_reset_summary = {
+                            "refresh_vector_table": reset_result,
+                            "invalidated_profiles": invalidation.get("profiles", 0),
+                            "documents_to_refresh": len(prepared_items),
+                            "unindexed_documents_skipped": int(
+                                refresh_options.get("skipped_unindexed_document_count") or 0
+                            ),
+                            "chunk_profiles_to_rebuild": sum(
+                                len(item.get("profiles") or []) for item in prepared_items.values()
+                            ),
+                            "chunk_settings_source": (
+                                "saved_per_file_profiles_with_default_fallbacks"
+                                if any(item.get("used_default_chunk_profile") for item in prepared_items.values())
+                                else "saved_per_file_profiles"
+                            ),
+                            "default_chunk_profile_documents": sum(
+                                1 for item in prepared_items.values() if item.get("used_default_chunk_profile")
+                            ),
+                            "refresh_complete": False,
+                        }
+                        self.store.update_job(
+                            job_id, phase="vector_table_rebuild", phase_completed=0,
+                            phase_total=len(prepared_items),
+                            message=(
+                                "Old vector table removed after preflight; rebuilding with the current "
+                                "database schema and saved per-file/default chunk settings."
+                            ),
+                            details_json={"mode": mode, **embedding_summary},
+                        )
+
                     embedding_scope = "file" if len(plan) == 1 else "job"
                     embedding_label = (
                         f"Embedding {plan[0][0].name}" if embedding_scope == "file"
@@ -265,14 +392,26 @@ class IngestionPipelineMixin:
                         "selected_file_chunks": total_selected_chunks,
                         "chunks_skipped_existing": skipped_existing_chunks,
                         "text_characters": total_text_characters,
-                        "chunk_size": chunk_size,
-                        "chunk_overlap": chunk_overlap,
+                        "chunk_settings_source": (
+                            "saved_per_file_profiles_with_default_fallbacks"
+                            if refresh_mode and any(
+                                item.get("used_default_chunk_profile") for item in prepared_items.values()
+                            )
+                            else "saved_per_file_profiles" if refresh_mode else "current_form_settings"
+                        ),
+                        "chunk_profiles_to_rebuild": sum(
+                            len(item.get("profiles") or []) for item in prepared_items.values()
+                        ),
+                        **({} if refresh_mode else {"chunk_size": chunk_size, "chunk_overlap": chunk_overlap}),
                         "embedding_model": Path(self.embedder_path).name if self.embedder_path else "",
                         "cpu_threads": max(1, os.cpu_count() or 8),
                         "n_batch": 2048,
                         "n_ubatch": 2048,
                         "n_ctx": 4096,
                     }
+                    if refresh_mode:
+                        embedding_summary.update(refresh_reset_summary)
+
                     if total_embedding_chunks:
                         self.store.update_job(
                             job_id, phase="embedding", phase_completed=0,
@@ -289,11 +428,6 @@ class IngestionPipelineMixin:
                             details_json={"mode": mode, **embedding_summary},
                         )
 
-                embedding_started: float | None = None
-                embedding_completed_chunks = 0
-                embedding_seconds_total = 0.0
-                write_seconds_total = 0.0
-
                 for number, (raw_path, topic_id) in enumerate(plan, 1):
                     if cancel_event is not None and cancel_event.is_set():
                         break
@@ -305,7 +439,9 @@ class IngestionPipelineMixin:
                         message=f"Processing {path.name} ({number}/{len(plan)}).",
                     )
 
-                    file_base = embedding_completed_chunks
+                    file_start_base = embedding_completed_chunks
+                    file_base = file_start_base
+                    active_profile_chunk_count = int(prepared_items.get(key, {}).get("chunk_count") or 0)
 
                     def report(**info: Any) -> None:
                         nonlocal embedding_started, embedding_completed_chunks
@@ -340,12 +476,16 @@ class IngestionPipelineMixin:
                                 "chunks_completed": global_done,
                                 "text_characters": total_text_characters,
                                 "file_text_characters": prepared_items.get(key, {}).get("text_characters", 0),
-                                "file_total_chunks": prepared_items.get(key, {}).get("chunk_count", 0),
+                                "file_total_chunks": active_profile_chunk_count,
                                 "embedding_scope": embedding_summary.get("embedding_scope"),
                                 "embedding_scope_label": embedding_summary.get("embedding_scope_label"),
                                 "embedding_file_count": len(plan),
-                                "chunk_size": chunk_size,
-                                "chunk_overlap": chunk_overlap,
+                                "chunk_settings_source": (
+                                "saved_per_file_profiles_with_default_fallbacks"
+                                if refresh_mode and refresh_options.get("default_profile_paths")
+                                else "saved_per_file_profiles" if refresh_mode else "current_form_settings"
+                            ),
+                                **({} if refresh_mode else {"chunk_size": chunk_size, "chunk_overlap": chunk_overlap}),
                                 "embedding_seconds": embedding_seconds_total + local_embedding_seconds,
                                 "lancedb_write_seconds": write_seconds_total + local_write_seconds,
                                 "estimated_remaining_seconds": eta_seconds,
@@ -412,45 +552,90 @@ class IngestionPipelineMixin:
                                 job_id, current_item=path.name,
                                 message=f"Embedding {path.name} ({number}/{len(plan)}).",
                             )
-                            result = self._index_text(
-                                text_path, source_path=source_path, source_type=source_type,
-                                library_id=library_id, topic_id=topic_id, pdf_path=pdf_path,
-                                progress_callback=report, cancel_event=cancel_event,
-                                chunk_size=chunk_size, chunk_overlap=chunk_overlap,
-                                force_reindex=True,
-                            )
-                            if result["status"] == "indexed":
-                                indexed += 1
-                                embedding_completed_chunks = min(
-                                    total_embedding_chunks, file_base + int(result.get("chunks") or 0)
+                            profile_results: list[dict[str, Any]] = []
+                            profiles = prepared.get("profiles") or [{
+                                "chunk_size": chunk_size, "chunk_overlap": chunk_overlap,
+                                "chunk_count": prepared.get("chunk_count", 0),
+                            }]
+                            file_indexed = False
+                            file_unchanged = False
+                            for profile_number, profile in enumerate(profiles, 1):
+                                if cancel_event is not None and cancel_event.is_set():
+                                    raise KnowledgeJobCancelled("Embedding stopped by user.")
+                                profile_size = int(profile["chunk_size"])
+                                profile_overlap = int(profile["chunk_overlap"])
+                                active_profile_chunk_count = int(profile.get("chunk_count") or 0)
+                                file_base = embedding_completed_chunks
+                                self.store.update_job(
+                                    job_id, current_item=path.name,
+                                    message=(
+                                        f"Embedding {path.name} · chunk profile "
+                                        f"{profile_number}/{len(profiles)} "
+                                        f"({profile_size:,}/{profile_overlap:,})."
+                                    ),
                                 )
-                                # Accumulate per-file timings for the aggregate job summary.
-                                latest_details = (self.store.get_job(job_id) or {}).get("details", {})
-                                embedding_seconds_total = float(latest_details.get("embedding_seconds") or embedding_seconds_total)
-                                write_seconds_total = float(latest_details.get("lancedb_write_seconds") or write_seconds_total)
-                            elif result["status"] == "unchanged":
-                                unchanged += 1
-                                # A profile may have become ready between preflight and indexing.
-                                # Remove its anticipated work from the denominator instead of
-                                # pretending that the embedder processed those chunks.
-                                anticipated = int(prepared.get("chunk_count") or 0)
-                                if prepared.get("needs_embedding") and anticipated:
-                                    total_embedding_chunks = max(0, total_embedding_chunks - anticipated)
+                                result = self._index_text(
+                                    text_path, source_path=source_path, source_type=source_type,
+                                    library_id=library_id, topic_id=topic_id, pdf_path=pdf_path,
+                                    progress_callback=report, cancel_event=cancel_event,
+                                    chunk_size=profile_size, chunk_overlap=profile_overlap,
+                                    force_reindex=True, add_reference=not refresh_mode,
+                                )
+                                profile_results.append({
+                                    "chunk_size": profile_size,
+                                    "chunk_overlap": profile_overlap,
+                                    "status": result.get("status"),
+                                    "document_id": result.get("document_id"),
+                                    "chunks": int(result.get("chunks") or 0),
+                                })
+                                if result["status"] == "indexed":
+                                    file_indexed = True
+                                    embedding_completed_chunks = min(
+                                        total_embedding_chunks, file_base + int(result.get("chunks") or 0)
+                                    )
+                                    latest_details = (self.store.get_job(job_id) or {}).get("details", {})
+                                    embedding_seconds_total = float(
+                                        latest_details.get("embedding_seconds") or embedding_seconds_total
+                                    )
+                                    write_seconds_total = float(
+                                        latest_details.get("lancedb_write_seconds") or write_seconds_total
+                                    )
+                                elif result["status"] == "unchanged":
+                                    file_unchanged = True
+                                    anticipated = int(result.get("chunks") or 0)
+                                    total_embedding_chunks = max(
+                                        embedding_completed_chunks, total_embedding_chunks - anticipated
+                                    )
                                     skipped_existing_chunks += anticipated
                                     embedding_summary["total_chunks"] = total_embedding_chunks
                                     embedding_summary["chunks_skipped_existing"] = skipped_existing_chunks
-                                    self.store.update_job(
-                                        job_id, phase="embedding" if total_embedding_chunks else "embedding_skipped",
-                                        phase_completed=embedding_completed_chunks if total_embedding_chunks else 1,
-                                        phase_total=total_embedding_chunks or 1,
-                                        message="Embedding profile became available; skipping existing vectors.",
-                                        details_json={"mode": mode, **embedding_summary},
+                                    embedding_completed_chunks = min(
+                                        total_embedding_chunks, embedding_completed_chunks
                                     )
+                                if result.get("vector_cleanup_pending") and not result.get("vector_cleanup_queued"):
+                                    report(
+                                        phase="warning", phase_completed=1, phase_total=1,
+                                        message=(
+                                            f"WARNING: {path.name} was indexed successfully, but obsolete "
+                                            "vector rows could not be deleted and the cleanup retry could not "
+                                            "be saved. Run vector maintenance after resolving the storage error."
+                                        ),
+                                        details={
+                                            "document_id": result.get("document_id"),
+                                            "vector_cleanup_pending": True,
+                                            "vector_cleanup_queued": False,
+                                        },
+                                    )
+                            if file_indexed:
+                                indexed += 1
+                            elif file_unchanged:
+                                unchanged += 1
+                            final_status = "indexed" if file_indexed else "unchanged"
                             outcome.update(
-                                status=result["status"], document_id=result.get("document_id"),
-                                chunks=result.get("chunks", 0), text_path=str(text_path),
-                                vector_cleanup_pending=bool(result.get("vector_cleanup_pending")),
-                                vector_cleanup_queued=bool(result.get("vector_cleanup_queued")),
+                                status=final_status, document_id=profile_results[-1].get("document_id")
+                                if profile_results else None,
+                                chunks=sum(int(item.get("chunks") or 0) for item in profile_results),
+                                chunk_profiles=profile_results, text_path=str(text_path),
                             )
                             if result.get("vector_cleanup_pending") and not result.get("vector_cleanup_queued"):
                                 report(
@@ -476,10 +661,20 @@ class IngestionPipelineMixin:
                             failed_item = prepared_items.get(key)
                             if failed_item and failed_item.get("needs_embedding"):
                                 expected_file_chunks = int(failed_item.get("chunk_count") or 0)
-                                # _index_text rolls back this entire temporary index version on error,
-                                # so none of the file's attempted chunks count as completed work.
-                                embedding_completed_chunks = file_base
-                                total_embedding_chunks = max(file_base, total_embedding_chunks - expected_file_chunks)
+                                # A refresh can complete earlier profiles for this file before a later
+                                # profile fails. Keep those committed profiles in progress accounting.
+                                if refresh_mode:
+                                    completed_for_file = max(0, embedding_completed_chunks - file_start_base)
+                                    remaining_for_file = max(0, expected_file_chunks - completed_for_file)
+                                    total_embedding_chunks = max(
+                                        embedding_completed_chunks, total_embedding_chunks - remaining_for_file
+                                    )
+                                else:
+                                    # A normal single-profile index rolls back all chunks on error.
+                                    embedding_completed_chunks = file_start_base
+                                    total_embedding_chunks = max(
+                                        file_start_base, total_embedding_chunks - expected_file_chunks
+                                    )
                                 embedding_summary["total_chunks"] = total_embedding_chunks
                                 if total_embedding_chunks:
                                     self.store.update_job(
@@ -501,6 +696,15 @@ class IngestionPipelineMixin:
                     )
 
             cancelled = bool(cancel_event is not None and cancel_event.is_set())
+            if refresh_mode and not cancelled and not errors:
+                removed_profiles = self.store.delete_stale_index_profiles(embedding_model)
+                embedding_summary["superseded_profiles_removed"] = removed_profiles
+                embedding_summary["refresh_complete"] = True
+            elif refresh_mode:
+                embedding_summary["refresh_complete"] = False
+                embedding_summary["refresh_incomplete_note"] = (
+                    "The old vector index was replaced. Run Refresh all documents again to complete the rebuild."
+                )
             self._finalize_ingestion_success(
                 job_id=job_id, mode=mode, parsed=parsed, indexed=indexed, unchanged=unchanged,
                 errors=errors, embedding_summary=embedding_summary,

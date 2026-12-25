@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 from pydantic import BaseModel, Field, model_validator
 
 from ..knowledge_common import DEFAULT_CHUNK_SIZE, DEFAULT_OVERLAP, MAX_SNIPPET_SIZE
@@ -88,9 +88,32 @@ class KnowledgeIngestRequest(BaseModel):
         return self
 
 
+class KnowledgeRefreshAllRequest(BaseModel):
+    """Refresh every source indexed by the selected library's assigned embedder."""
+
+    parser_config: dict[str, Any] = Field(default_factory=dict)
+
+
 class KnowledgeImportRenameRequest(BaseModel):
     path: str = Field(min_length=1, max_length=4096)
     name: str = Field(min_length=1, max_length=240)
+
+
+class KnowledgeIngestionDuplicateDecision(BaseModel):
+    """Resolve one same-name conflict before parsing or embedding."""
+
+    incoming_path: str = Field(min_length=1, max_length=4096)
+    existing_path: str = Field(min_length=1, max_length=4096)
+    topic_id: str | None = Field(default=None, max_length=128)
+    action: Literal["copy", "overwrite"]
+
+
+class KnowledgeIngestionDuplicateResolveRequest(BaseModel):
+    """Apply explicit copy/overwrite decisions to ingestion filename conflicts."""
+
+    library_id: str = Field(min_length=1, max_length=128)
+    mode: Literal["parse", "embed", "parse_and_embed"]
+    decisions: list[KnowledgeIngestionDuplicateDecision] = Field(min_length=1, max_length=500)
 
 
 class KnowledgeScanRequest(BaseModel):

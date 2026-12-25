@@ -387,6 +387,78 @@ class DocumentOperations:
         with self._connection() as connection:
             return self._dict(connection.execute("SELECT * FROM documents WHERE id=?", (document_id,)).fetchone())
 
+    def list_documents_for_embedder_refresh(
+        self, embedder_id: str, *, fallback_library_id: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """List every source belonging to the target embedder and its saved chunk profiles.
+
+        In registry mode the vector database is shared by every library assigned
+        to the same embedder. In non-registry mode membership is scoped to the
+        selected library, while profile lookup still uses the active model identity.
+        """
+        identity = str(embedder_id or "").strip()
+        if fallback_library_id:
+            membership_sql = (
+                "EXISTS(SELECT 1 FROM library_documents ld WHERE ld.document_id=d.id AND ld.library_id=?) "
+                "OR EXISTS(SELECT 1 FROM topic_documents td JOIN topics t ON t.id=td.topic_id "
+                "WHERE td.document_id=d.id AND t.library_id=?)"
+            )
+            membership_params: tuple[Any, ...] = (str(fallback_library_id), str(fallback_library_id))
+        elif identity:
+            membership_sql = (
+                "EXISTS(SELECT 1 FROM library_documents ld JOIN libraries l ON l.id=ld.library_id "
+                "WHERE ld.document_id=d.id AND l.embedder_id=?) OR "
+                "EXISTS(SELECT 1 FROM topic_documents td JOIN topics t ON t.id=td.topic_id "
+                "JOIN libraries l ON l.id=t.library_id WHERE td.document_id=d.id AND l.embedder_id=?)"
+            )
+            membership_params = (identity, identity)
+        else:
+            raise ValueError("An embedder identity or library ID is required to list refresh sources.")
+
+        with self._connection() as connection:
+            rows = connection.execute(
+                "SELECT d.*,p.chunker_version AS refresh_chunker_version,"
+                "p.chunk_size AS refresh_chunk_size,p.chunk_overlap AS refresh_chunk_overlap,"
+                "p.index_status AS refresh_profile_status,p.active_index_version AS refresh_index_version,"
+                "p.updated_at AS refresh_profile_updated_at "
+                "FROM documents d LEFT JOIN document_index_profiles p "
+                "ON p.document_id=d.id AND p.embedding_model=? "
+                f"WHERE {membership_sql} ORDER BY d.source_path COLLATE NOCASE,p.updated_at DESC",
+                (identity, *membership_params),
+            ).fetchall()
+
+        documents: dict[str, dict[str, Any]] = {}
+        for row in rows:
+            item = dict(row)
+            document_id = str(item["id"])
+            target = documents.setdefault(document_id, {
+                key: value for key, value in item.items()
+                if not key.startswith("refresh_")
+            })
+            if item.get("refresh_chunk_size") is None or item.get("refresh_chunk_overlap") is None:
+                continue
+            try:
+                size = int(item["refresh_chunk_size"])
+                overlap = int(item["refresh_chunk_overlap"])
+            except (TypeError, ValueError):
+                continue
+            if size < 1 or overlap < 0 or overlap >= size:
+                continue
+            pair = (size, overlap)
+            profiles = target.setdefault("refresh_chunk_profiles", [])
+            if not any((profile["chunk_size"], profile["chunk_overlap"]) == pair for profile in profiles):
+                profiles.append({
+                    "chunk_size": size,
+                    "chunk_overlap": overlap,
+                    "chunker_version": str(item.get("refresh_chunker_version") or ""),
+                })
+        for item in documents.values():
+            item["refresh_chunk_profiles"] = sorted(
+                item.get("refresh_chunk_profiles", []),
+                key=lambda profile: (profile["chunk_size"], profile["chunk_overlap"]),
+            )
+        return sorted(documents.values(), key=lambda item: str(item.get("source_path") or "").casefold())
+
     def get_document_by_path(self, source_path: str) -> dict[str, Any] | None:
         with self._connection() as connection:
             return self._dict(connection.execute("SELECT * FROM documents WHERE source_path=?", (str(Path(source_path).resolve()),)).fetchone())
@@ -417,6 +489,7 @@ class DocumentOperations:
         self, source_path: str, text_path: str, library_id: str, topic_id: str | None,
         pdf_path: str | None = None, parser_config_hash: str = "",
         parsed_sha256: str | None = None, source_sha256: str | None = None,
+        add_reference: bool = True,
     ) -> str:
         """Persist successful PDF conversion without claiming vectors are indexed."""
         source = Path(source_path).resolve()
@@ -445,7 +518,8 @@ class DocumentOperations:
                  Path(pdf_path or source).stat().st_mtime_ns if Path(pdf_path or source).exists() else 0,
                  PARSER_VERSION, "ready", text_hash, now, parser_config_hash, "pending", now, now),
             )
-            self._add_document_reference_with_connection(connection, library_id, document_id, topic_id)
+            if add_reference:
+                self._add_document_reference_with_connection(connection, library_id, document_id, topic_id)
         return document_id
 
     def mark_document_ready(self, document_id: str, index_version: str, chunk_count: int, dim: int,

@@ -19,10 +19,10 @@ from fastapi.responses import FileResponse
 
 from ..api_models.knowledge import (
     KnowledgeImportRenameRequest, KnowledgeImportRequest,
-    KnowledgeImportResolveRequest, KnowledgeLocalImportRequest,
-    KnowledgeHelperImportAckRequest, KnowledgeScanRequest,
+    KnowledgeImportResolveRequest, KnowledgeIngestionDuplicateResolveRequest,
+    KnowledgeLocalImportRequest, KnowledgeHelperImportAckRequest, KnowledgeScanRequest,
 )
-from ..knowledge_common import KNOWLEDGE_ROOT
+from ..knowledge_common import KNOWLEDGE_ROOT, _stable_document_id
 from ..local_import_helper import (
     acknowledge_helper_import, enqueue_helper_import, helper_state_root,
     list_pending_helper_imports, read_import_helper_token,
@@ -488,6 +488,144 @@ def _cancel_staged_batch(batch_id: str, import_root: Path) -> bool:
     return False
 
 
+def _path_is_within(path: Path, root: Path) -> bool:
+    """Return whether a resolved path is contained by a resolved root."""
+    try:
+        path.resolve().relative_to(root.resolve())
+        return True
+    except ValueError:
+        return False
+
+
+@router.post("/api/knowledge/ingest/resolve-duplicates")
+def knowledge_resolve_ingestion_duplicates(
+    body: KnowledgeIngestionDuplicateResolveRequest, request: Request,
+) -> dict[str, Any]:
+    """Create a distinct managed copy or replace a managed duplicate source.
+
+    Overwrite is deliberately restricted to files inside the application-managed
+    Knowledge imports folder. Arbitrary user files outside that folder are never
+    modified by an ingestion conflict decision.
+    """
+    service = _knowledge_service(request.app)
+    store = service.store
+    import_root = (KNOWLEDGE_ROOT / "imports").resolve()
+    plan: list[tuple[Path, str | None]] = []
+    decision_by_key: dict[tuple[str, str], Any] = {}
+    for decision in body.decisions:
+        incoming = Path(decision.incoming_path).expanduser().resolve()
+        if incoming.suffix.lower() not in {".pdf", ".txt"} or not incoming.is_file():
+            raise HTTPException(status_code=404, detail=f"Incoming PDF/TXT file was not found: {incoming}")
+        key = (str(incoming).casefold(), str(decision.existing_path).casefold())
+        if key in decision_by_key:
+            raise HTTPException(status_code=422, detail="A duplicate decision was submitted more than once.")
+        decision_by_key[key] = decision
+        plan.append((incoming, decision.topic_id))
+
+    current_conflicts = store.find_topic_filename_conflicts(body.library_id, plan)
+    conflicts_by_key = {
+        (str(Path(item["path"]).resolve()).casefold(), str(Path(item["existing_path"]).resolve()).casefold()): item
+        for item in current_conflicts
+    }
+    if set(decision_by_key) != set(conflicts_by_key):
+        raise HTTPException(
+            status_code=409,
+            detail="The duplicate-file situation changed. Refresh the queue and retry the ingestion operation.",
+        )
+
+    # Validate every destructive decision before creating copies or replacing
+    # any existing source. A malformed batch must not partially apply choices.
+    overwritten_targets: set[str] = set()
+    for key, decision in decision_by_key.items():
+        incoming = Path(decision.incoming_path).expanduser().resolve()
+        existing = Path(decision.existing_path).expanduser().resolve()
+        if decision.action != "overwrite":
+            continue
+        if body.mode == "embed" and incoming.suffix.lower() == ".pdf":
+            raise HTTPException(
+                status_code=422,
+                detail=(f"Cannot overwrite {incoming.name} and run Embed only: the existing parsed TXT sidecar "
+                        "would be stale. Choose Parse and Embed, or create a separate copy with a fresh TXT sidecar."),
+            )
+        if not _path_is_within(existing, import_root):
+            raise HTTPException(
+                status_code=403,
+                detail=(f"Cannot overwrite '{existing}' because it is outside InvenLens-managed imports. "
+                        "Create a separate copy instead; the original external file will not be modified."),
+            )
+        if not existing.is_file() or store.get_document(_stable_document_id(str(existing))) is None:
+            raise HTTPException(
+                status_code=409,
+                detail=f"The existing database entry for '{existing.name}' no longer exists. Refresh and retry.",
+            )
+        existing_key = str(existing).casefold()
+        if existing_key in overwritten_targets:
+            raise HTTPException(status_code=422, detail="The same existing file cannot be overwritten more than once in one request.")
+        overwritten_targets.add(existing_key)
+        if existing.suffix.lower() != incoming.suffix.lower():
+            raise HTTPException(status_code=422, detail="A duplicate can only overwrite a file with the same type.")
+
+    copy_batch = uuid.uuid4().hex
+    path_map: dict[str, str] = {}
+    results: list[dict[str, Any]] = []
+    for key, decision in decision_by_key.items():
+        conflict = conflicts_by_key[key]
+        incoming = Path(decision.incoming_path).expanduser().resolve()
+        existing = Path(decision.existing_path).expanduser().resolve()
+        if decision.action == "copy":
+            destination = import_root / "copies" / copy_batch / uuid.uuid4().hex / _safe_import_filename(
+                str(conflict.get("suggested_name") or incoming.name)
+            )
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                shutil.copy2(incoming, destination)
+            except OSError as exc:
+                raise HTTPException(status_code=500, detail=f"Could not create a managed copy of {incoming.name}: {exc}") from exc
+            stat = destination.stat()
+            digest = _hash_file(destination)
+            store.upsert_imported_source(
+                str(destination), digest, destination.suffix.lower().lstrip("."),
+                stat.st_size, stat.st_mtime_ns, str(incoming),
+            )
+            if incoming.suffix.lower() == ".pdf":
+                incoming_text = incoming.with_suffix(".txt")
+                if incoming_text.is_file():
+                    destination_text = destination.with_suffix(".txt")
+                    shutil.copy2(incoming_text, destination_text)
+                    text_stat = destination_text.stat()
+                    store.upsert_imported_source(
+                        str(destination_text), _hash_file(destination_text), "txt",
+                        text_stat.st_size, text_stat.st_mtime_ns, str(incoming_text),
+                    )
+            resolved_path = destination.resolve()
+            results.append({
+                "incoming_path": str(incoming), "path": str(resolved_path),
+                "action": "copy", "name": destination.name,
+            })
+        else:
+            temporary = existing.with_name(f".{existing.name}.{uuid.uuid4().hex}.tmp")
+            try:
+                shutil.copy2(incoming, temporary)
+                os.replace(temporary, existing)
+            except OSError as exc:
+                temporary.unlink(missing_ok=True)
+                raise HTTPException(status_code=500, detail=f"Could not overwrite the managed file {existing.name}: {exc}") from exc
+            stat = existing.stat()
+            digest = _hash_file(existing)
+            store.upsert_imported_source(
+                str(existing), digest, existing.suffix.lower().lstrip("."),
+                stat.st_size, stat.st_mtime_ns, str(incoming),
+            )
+            resolved_path = existing
+            results.append({
+                "incoming_path": str(incoming), "path": str(resolved_path),
+                "action": "overwrite", "name": existing.name,
+            })
+        path_map[str(incoming).casefold()] = str(resolved_path)
+
+    return {"path_map": path_map, "results": results, "resolved": len(results)}
+
+
 @router.post("/api/knowledge/imports/rename")
 def knowledge_rename_import(body: KnowledgeImportRenameRequest) -> dict[str, Any]:
     """Rename one managed import file without touching the user's original source."""
@@ -535,10 +673,10 @@ def _authorize_local_file_manager_helper(request: Request) -> None:
     """Require both a loopback client and the per-user native-helper token."""
     _require_loopback_file_manager_request(request)
     expected = read_import_helper_token(helper_state_root())
-    supplied = request.headers.get("X-DocuVela-Import-Token", "")
+    supplied = request.headers.get("X-InvenLens-Import-Token", "")
     if not expected or not supplied or not hmac.compare_digest(expected, supplied):
         raise HTTPException(status_code=403, detail=(
-            "The DocuVela file-manager helper is not authorized. Start DocuVela and reinstall/update "
+            "The InvenLens file-manager helper is not authorized. Start InvenLens and reinstall/update "
             "the file-manager integration if the token file is missing."
         ))
 
@@ -566,7 +704,7 @@ def knowledge_import_local_paths(
         "request_id": record["request_id"],
         "file_count": len(sources),
         "requires_duplicate_decision": bool(staged.get("requires_duplicate_decision")),
-        "message": "Import accepted. Complete any duplicate decisions in the DocuVela browser.",
+        "message": "Import accepted. Complete any duplicate decisions in the InvenLens browser.",
     }
 
 
@@ -760,7 +898,7 @@ def knowledge_browse(request: Request, kind: str = "documents") -> dict[str, Any
         except (OSError, RuntimeError, ValueError):
             import logging
 
-            logging.getLogger("docuvela.models").exception(
+            logging.getLogger("invenlens.models").exception(
                 "Could not remember the selected %s model location: %s", kind, model_path
             )
         return {

@@ -44,7 +44,7 @@ class IndexProfileOperations:
     def commit_index_activation(
         self, *, library_id: str, document_id: str, topic_id: str | None,
         embedding_model: str, chunker_version: str, index_version: str,
-        file_hash: str, chunk_count: int, embedding_dim: int,
+        file_hash: str, chunk_count: int, embedding_dim: int, add_reference: bool = True,
     ) -> None:
         """Atomically activate an index profile and its library placement.
 
@@ -53,9 +53,10 @@ class IndexProfileOperations:
         profile/document metadata and the library/topic relationship.
         """
         with self._connection() as connection:
-            self._add_document_reference_with_connection(
-                connection, library_id, document_id, topic_id
-            )
+            if add_reference:
+                self._add_document_reference_with_connection(
+                    connection, library_id, document_id, topic_id
+                )
             profile_result = connection.execute(
                 "UPDATE document_index_profiles SET active_index_version=?,sha256=?,chunk_count=?,embedding_dim=?,"
                 "index_status='ready',updated_at=? WHERE document_id=? AND embedding_model=? AND chunker_version=?",
@@ -85,11 +86,56 @@ class IndexProfileOperations:
                      previous.get("chunk_count", 0), previous.get("embedding_dim", 0), _now(),
                      document_id, embedding_model, chunker_version),
                 )
+            elif previous:
+                # A full embedder refresh deliberately clears active vector IDs
+                # before rebuilding. If one profile then fails, retain its saved
+                # per-file chunk settings so the user can safely rerun Refresh.
+                connection.execute(
+                    "UPDATE document_index_profiles SET active_index_version=NULL,sha256=?,chunk_count=0,"
+                    "embedding_dim=0,index_status='stale',updated_at=? "
+                    "WHERE document_id=? AND embedding_model=? AND chunker_version=?",
+                    (str(previous.get("sha256") or ""), _now(),
+                     document_id, embedding_model, chunker_version),
+                )
             else:
                 connection.execute(
                     "DELETE FROM document_index_profiles WHERE document_id=? AND embedding_model=? AND chunker_version=?",
                     (document_id, embedding_model, chunker_version),
                 )
+
+    def invalidate_embedder_index_profiles(self, embedding_model: str) -> dict[str, int]:
+        """Mark every vector profile for an embedder unavailable after its table is dropped.
+
+        Chunk settings remain stored so a cancelled or failed full refresh can
+        be safely rerun using the same per-document configuration.
+        """
+        identity = str(embedding_model or "").strip()
+        if not identity:
+            raise ValueError("An embedder identity is required to invalidate its index profiles.")
+        now = _now()
+        with self._connection() as connection:
+            rows = connection.execute(
+                "SELECT DISTINCT document_id FROM document_index_profiles WHERE embedding_model=?",
+                (identity,),
+            ).fetchall()
+            document_ids = [str(row["document_id"]) for row in rows]
+            profile_result = connection.execute(
+                "UPDATE document_index_profiles SET active_index_version=NULL,index_status='stale',"
+                "chunk_count=0,embedding_dim=0,updated_at=? WHERE embedding_model=?",
+                (now, identity),
+            )
+            document_result = connection.execute(
+                "UPDATE documents SET active_index_version=NULL,active_sha256='',"
+                "active_embedding_model=NULL,active_chunker_version='',chunk_count=0,embedding_dim=NULL,"
+                "index_status='pending',last_error=NULL,updated_at=? "
+                "WHERE active_embedding_model=?",
+                (now, identity),
+            )
+        return {
+            "documents": len(document_ids),
+            "profiles": int(profile_result.rowcount or 0),
+            "active_documents_reset": int(document_result.rowcount or 0),
+        }
 
     def list_index_profiles(self, document_id: str) -> list[dict[str, Any]]:
         with self._connection() as connection:
@@ -102,3 +148,15 @@ class IndexProfileOperations:
                 "ORDER BY p.updated_at DESC", (document_id,),
             ).fetchall()
         return [dict(row) for row in rows]
+
+    def delete_stale_index_profiles(self, embedding_model: str) -> int:
+        """Delete superseded profile metadata after a complete embedder refresh."""
+        identity = str(embedding_model or "").strip()
+        if not identity:
+            raise ValueError("An embedder identity is required to remove stale profiles.")
+        with self._connection() as connection:
+            result = connection.execute(
+                "DELETE FROM document_index_profiles WHERE embedding_model=? AND index_status<>'ready'",
+                (identity,),
+            )
+        return max(0, int(result.rowcount or 0))

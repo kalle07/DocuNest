@@ -25,7 +25,7 @@ class IngestionIndexingMixin:
         library_id: str, topic_id: str | None, pdf_path: Path | None = None,
         progress_callback: Any | None = None, cancel_event: threading.Event | None = None,
         chunk_size: int = DEFAULT_CHUNK_SIZE, chunk_overlap: int = DEFAULT_OVERLAP,
-        force_reindex: bool = False,
+        force_reindex: bool = False, add_reference: bool = True,
     ) -> dict[str, Any]:
         text = self._validate_indexing_input(
             text_path, source_path, cancel_event, chunk_size, chunk_overlap
@@ -91,6 +91,7 @@ class IngestionIndexingMixin:
                             file_hash=file_hash,
                             chunk_count=int(previous_profile.get("chunk_count") or 0),
                             embedding_dim=int(previous_profile.get("embedding_dim") or 0),
+                            add_reference=add_reference,
                         )
             except Exception as exc:
                 restore_document_after_failure(exc)
@@ -273,6 +274,7 @@ class IngestionIndexingMixin:
                         embedding_model=embed_model, chunker_version=chunker_version,
                         index_version=index_version, file_hash=file_hash,
                         chunk_count=chunk_count, embedding_dim=dimension,
+                        add_reference=add_reference,
                     )
             if progress_callback:
                 elapsed = max(time.perf_counter() - started, 1e-6)

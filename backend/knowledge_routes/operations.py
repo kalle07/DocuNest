@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from contextlib import nullcontext
 import logging
+from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
@@ -11,10 +12,10 @@ from fastapi import APIRouter, HTTPException, Request
 from ..api_models.knowledge import (
     KnowledgeChatSettingsRequest, KnowledgeEmbedderRegisterRequest,
     KnowledgeEmbedderUnregisterRequest, KnowledgeGarbageCollectionRequest, KnowledgeIngestRequest,
-    KnowledgeMaintenanceRequest, KnowledgeModelRequest,
+    KnowledgeMaintenanceRequest, KnowledgeModelRequest, KnowledgeRefreshAllRequest,
 )
 from ..gpu_lifecycle import GPU_LIFECYCLE_LOCK
-from ..knowledge_common import KnowledgeDuplicateFilenameError
+from ..knowledge_common import KNOWLEDGE_ROOT, KnowledgeDuplicateFilenameError, _stable_document_id
 from ..session import get_session_store
 from .common import (
     _finish_knowledge_operation, _knowledge_operation_check,
@@ -349,10 +350,26 @@ def knowledge_ingest(body: KnowledgeIngestRequest, request: Request) -> dict[str
         )
     except KnowledgeDuplicateFilenameError as exc:
         _finish_knowledge_operation(context, outcome="failed", message=str(exc))
+        service = _knowledge_service(request.app)
+        import_root = (KNOWLEDGE_ROOT / "imports").resolve()
+        conflicts = []
+        for item in exc.conflicts:
+            conflict = dict(item)
+            existing_path = Path(str(conflict.get("existing_path") or "")).expanduser().resolve()
+            try:
+                existing_path.relative_to(import_root)
+                managed_import = True
+            except ValueError:
+                managed_import = False
+            conflict["overwrite_allowed"] = bool(
+                managed_import and existing_path.is_file()
+                and service.store.get_document(_stable_document_id(str(existing_path)))
+            )
+            conflicts.append(conflict)
         raise HTTPException(status_code=409, detail={
             "code": "duplicate_filename",
             "message": str(exc),
-            "conflicts": exc.conflicts,
+            "conflicts": conflicts,
         }) from exc
     except OperationCancelledError as exc:
         _finish_knowledge_operation(context, outcome="completed", message="Ingestion cancelled before queueing.")
@@ -366,6 +383,38 @@ def knowledge_ingest(body: KnowledgeIngestRequest, request: Request) -> dict[str
         )
         raise HTTPException(status_code=500, detail=f"Could not queue ingestion: {type(exc).__name__}: {exc}") from exc
     return {"job_id": job_id, "status": "queued", "mode": body.mode}
+
+
+
+
+@router.post("/api/knowledge/libraries/{library_id}/refresh-all")
+def knowledge_refresh_all_documents(
+    library_id: str, body: KnowledgeRefreshAllRequest, request: Request,
+) -> dict[str, Any]:
+    """Queue a full rebuild for the selected library's assigned embedder."""
+    context = _knowledge_operation_context(request, "knowledge.ingestion")
+    try:
+        _knowledge_operation_check(context)
+        job_id = _knowledge_service(request.app).start_refresh_all_documents(
+            library_id, body.parser_config, operation_context=context,
+        )
+    except OperationCancelledError as exc:
+        _finish_knowledge_operation(
+            context, outcome="completed", message="Refresh cancelled before queueing."
+        )
+        raise HTTPException(status_code=409, detail="Refresh was cancelled before queueing.") from exc
+    except (FileNotFoundError, KeyError, ValueError, RuntimeError) as exc:
+        _finish_knowledge_operation(context, outcome="failed", message=str(exc))
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except Exception as exc:
+        _finish_knowledge_operation(
+            context, outcome="failed", message=f"{type(exc).__name__}: {exc}"
+        )
+        logger.exception("Could not queue full document refresh for library %s", library_id)
+        raise HTTPException(
+            status_code=500, detail=f"Could not queue Refresh all documents: {type(exc).__name__}: {exc}"
+        ) from exc
+    return {"job_id": job_id, "status": "queued", "mode": "refresh_all"}
 
 
 @router.post("/api/knowledge/jobs/{job_id}/cancel")

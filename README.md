@@ -1,6 +1,6 @@
 
 <b>Do you have countless PDF and text files but can’t find what you need?
-Let DocuVela do the reading and find the answers for you!
+Let InvenLens do the reading and find the answers for you!
 Chat with your own AI, search through your documents and get answers in a matter of seconds.
 Your AI. Your documents. Your computer. Your knowledge! All stored locally. </b><br>
 This app is similar to JanAi, LM-Studio, Anything-LM and Koboldcpp, but focuses only/exclusively on Talk2DOC!<br>
@@ -9,17 +9,17 @@ If you need to search for a specific word or phrase, have a look at my repositor
 
 **EXE install ONLY FOR WINDOWS 10+ and NVIDIA RTX GPU (>6GB), CUDA12.8** <br>
 -> download (~200-700MB exe) + ~3GB Models<br>
-https://github.com/kalle07/DocuVela/releases/download/alpha-101/DocuVela-Setup-1.0.1.exe<br>
+https://github.com/kalle07/InvenLens/releases/download/alpha-101/InvenLens-Setup-1.0.1.exe<br>
 **EXE install ONLY FOR WINDOWS 10+ Nvidia and AMD GPU, VulKan**<br>
-https://github.com/kalle07/DocuVela/releases/download/alpha-101/DocuVela-Setup-1.0.1-vulkan.exe<br>
+https://github.com/kalle07/InvenLens/releases/download/alpha-101/InvenLens-Setup-1.0.1-vulkan.exe<br>
 
 The ‘Code’ also focuses on Windows – sorry, those days of it being exclusively for Linux are over ^^ Just joking, but if I don’t have it, I’m not going to promote it either.<br>
 This project is linked to SimpleRAG (private for now) – which, whilst being more compatible with other platforms and is based on a different GUI concept.<br><br>
 
-# DocuVela — First-Use Guide
+# InvenLens — First-Use Guide
 <img width="128" height="128" alt="grafik" src="https://github.com/user-attachments/assets/3b36b255-0a5d-4cfd-b7b3-1d2e39a7dec6" />
 
-DocuVela lets you chat with a local GGUF language model and, optionally, retrieve information from your own PDF and TXT documents. The language model, embedding model and documents are managed separately.
+InvenLens lets you chat with a local GGUF language model and, optionally, retrieve information from your own PDF and TXT documents. The language model, embedding model and documents are managed separately.
 
 This guide takes you from the first launch to your first question using your documents.
 
@@ -38,8 +38,8 @@ If you’d prefer to do it manually, follow steps 1–7.
 
 ## 1. Installer
 
-1. Install wherever you want to keep DocuVela, for example `c:\Program Files\DocuVela` for program files.
-The APP creates a second folder in `%USERPROFILE%\AppData\Local\DocuVela` here are stored all setups, chats and models.
+1. Install wherever you want to keep InvenLens, for example `c:\Program Files\InvenLens` for program files.
+The APP creates a second folder in `%USERPROFILE%\AppData\Local\InvenLens` here are stored all setups, chats and models.
 
 These are suggested locations, not a requirement. You can store models elsewhere and select them with the **Browse** or **Open GGUF...** buttons.
 
@@ -59,10 +59,10 @@ You need these model types, suggestion:
 Use **GGUF** files for these models. An embedding model is not a chat model, and a reranker is not a replacement for an embedding model. Make sure the repository provides the correct model type and a GGUF version compatible with llama.cpp.
 
 
-## 3. Start DocuVela and load the chat model (first starts automatic and is automatic registered)
+## 3. Start InvenLens and load the chat model (first starts automatic and is automatic registered)
 
-1. Double-click `DocuVela.exe`.
-2. DocuVela starts its local web interface and opens it in your browser. Keep the application running while you use the browser interface.
+1. Double-click `InvenLens.exe`.
+2. InvenLens starts its local web interface and opens it in your browser. Keep the application running while you use the browser interface.
 3. In the top-left area, click **Open GGUF...**.
 4. Select your chat / instruct model, for example the file in `models\llm\`.
 5. Wait until the model is loaded. The top-left status should no longer say **Model unloaded**.
@@ -76,7 +76,7 @@ Open **Knowledge** in the left sidebar. The Knowledge window contains the embedd
 In the **Embedding model** section:
 
 1. Click **Browse** and select your embedding GGUF file.
-2. Click **Register GGUF** to register the embedding model. DocuVela uses this registration for its embedding database/library. Select the registered entry in the **Registered embedder** dropdown when needed.
+2. Click **Register GGUF** to register the embedding model. InvenLens uses this registration for its embedding database/library. Select the registered entry in the **Registered embedder** dropdown when needed.
 3. Load the embedding model with **Load-GPU** or **Load-CPU**. Use **Load-GPU** when you want embedding work on the GPU and sufficient GPU memory is available. Use **Load-CPU** when you prefer or need CPU processing.
 4. Check the status text below the controls. It should indicate that the embedding model is loaded.
 
@@ -113,7 +113,7 @@ In the **Selected files** section:
 3. Click **Add PDF/TXT files** to select individual files, or **Add folder** to add files from a folder. You can also drag PDF or TXT files into the table.
 4. Check the file list and make sure the intended files are present.
 
-DocuVela copies imported files into its own imports area. The original files are left untouched.
+InvenLens copies imported files into its own imports area. The original files are left untouched.
 
 The table displays processing information such as pages, progress, status, word count, images, drawings and formulas, where applicable.
 
@@ -127,7 +127,7 @@ For a first import, use **PARSE AND EMBED**.
 
 The initial chunk settings are **Chunk size (characters): 1500** and **Overlap (characters): 150** in the shown interface. Leave these values unchanged for your first test; you can tune them later if you have a reason to do so.
 
-Click **PARSE AND EMBED** and let the job finish. Do not close DocuVela while the job is running. When processing is complete, the documents should appear in the library contents with their chunk counts. You can take a look at the convertet pdf via small icon next to the document.
+Click **PARSE AND EMBED** and let the job finish. Do not close InvenLens while the job is running. When processing is complete, the documents should appear in the library contents with their chunk counts. You can take a look at the convertet pdf via small icon next to the document.
 
 ## 9. Enable Knowledge in Chat (ON/OFF)
 
@@ -135,7 +135,7 @@ Return to the Chat screen using the close button in the Knowledge window (or cli
 
 1. In the Knowledge area at the bottom of the left sidebar, turn **Knowledge** **On**.
 2. Select the same library you used when importing the documents.
-3. Expand the topic/file tree and select the topics or documents you want DocuVela to search. This lets you limit retrieval to relevant material.
+3. Expand the topic/file tree and select the topics or documents you want InvenLens to search. This lets you limit retrieval to relevant material.
 4. Start a **New chat** for your first test, or use an existing conversation.
 5. Ask a question that can be answered from the imported documents.
 <b></b>-> turn **Knowledge** **OFF**, if you only want to chat with the model or using content already in the chat!</b>

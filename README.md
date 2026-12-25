@@ -17,7 +17,8 @@ The ‘Code’ also focuses on Windows – sorry, those days of it being exclusi
 This project is linked to SimpleRAG (private for now) – which, whilst being more compatible with other platforms and is based on a different GUI concept.<br><br>
 
 # InvenLens — First-Use Guide
-<img width="128" height="128" alt="grafik" src="https://github.com/user-attachments/assets/3b36b255-0a5d-4cfd-b7b3-1d2e39a7dec6" />
+<img width="128" height="128" alt="invenlens-128" src="https://github.com/user-attachments/assets/dbb85dd6-268e-4973-b967-8040aafeb79d" />
+
 
 InvenLens lets you chat with a local GGUF language model and, optionally, retrieve information from your own PDF and TXT documents. The language model, embedding model and documents are managed separately.
 

@@ -4,12 +4,13 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark light">
-  <title>DocuVela — Local Document Workspace</title>
-  <meta name="theme-color" content="#24104d">
-  <link rel="icon" type="image/x-icon" href="/static/icons/docuvela.ico?v=1">
-  <link rel="icon" type="image/png" sizes="48x48" href="/static/icons/docuvela-48.png?v=1">
-  <link rel="apple-touch-icon" href="/static/icons/docuvela-128.png?v=1">
-  <link rel="stylesheet" href="/static/style.css?v=74">
+  <title>InvenLens — Local Document Workspace</title>
+  <meta name="theme-color" content="#07183e">
+  <link rel="icon" type="image/x-icon" href="/static/icons/invenlens.ico?v=2">
+  <link rel="icon" type="image/png" sizes="48x48" href="/static/icons/invenlens-48.png?v=2">
+  <link rel="apple-touch-icon" sizes="180x180" href="/static/icons/invenlens-180.png?v=2">
+  <link rel="manifest" href="/static/icons/site.webmanifest?v=2">
+  <link rel="stylesheet" href="/static/style.css?v=75">
 
   <script>
     window.MathJax = {
@@ -39,7 +40,7 @@
   <script defer src="/static/js/app-library.js?v=4"></script>
   <script defer src="/static/js/app-chat.js?v=10"></script>
   <script defer src="/static/js/app-knowledge-tree.js?v=16"></script>
-  <script defer src="/static/js/app-knowledge-ingestion.js?v=17"></script>
+  <script defer src="/static/js/app-knowledge-ingestion.js?v=19"></script>
   <script defer src="/static/js/app-knowledge-registry.js?v=3"></script>
   <script defer src="/static/js/app-knowledge-events.js?v=4"></script>
   <script defer src="/static/js/app-model.js?v=8"></script>
@@ -51,10 +52,10 @@
   <div class="app-shell">
     <header class="topbar">
       <div class="brand">
-        <img class="brand-mark" src="/static/icons/docuvela-48.png?v=1" alt="" aria-hidden="true">
+        <img class="brand-mark" src="/static/icons/invenlens-48.png?v=2" alt="" aria-hidden="true">
         <div class="brand-details">
           <div>
-            <div class="brand-title">Docu<span class="brand-title-accent">Vela</span></div>
+            <div class="brand-title">Inven<span class="brand-title-accent">Lens</span></div>
             <div id="model-status" class="brand-subtitle">Connecting to local server…</div>
           </div>
           <div class="model-actions">
@@ -92,6 +93,93 @@
       </header>
       <div class="knowledge-modal-body">
         <section class="knowledge-controls">
+          <div class="knowledge-card knowledge-import-card">
+            <h3>PDF parser &amp; file ingestion</h3>
+            <p class="knowledge-import-help">Add PDFs, TXT files or folders. You can also drag PDF/TXT files directly into the table. Dropped files are copied into the application's imports folder; originals stay untouched.</p>
+            <div class="knowledge-target-grid">
+              <label class="setting-field" title="Selecting a target library activates its assigned embedder and prepares it for parsing/embedding.">Target library<select id="ingest-library"></select></label>
+              <label class="setting-field">Target topic<select id="ingest-topic"><option value="">Library root (unassigned)</option></select></label>
+            </div>
+            <div class="knowledge-button-row knowledge-queue-toolbar">
+              <button id="browse-knowledge-files" class="secondary-button" type="button">Add PDF/TXT files</button>
+              <button id="browse-knowledge-folder" class="secondary-button" type="button">Add folder</button>
+              <button id="remove-knowledge-selected" class="secondary-button" type="button" disabled>Remove selected</button>
+              <button id="clear-knowledge-queue" class="secondary-button" type="button" disabled>Remove all</button>
+            </div>
+            <div class="knowledge-queue-summary" id="knowledge-queue-summary">No files selected.</div>
+            <div class="knowledge-queue-wrap" id="knowledge-file-drop-zone" role="region" aria-label="PDF and TXT file drop area">
+              <table class="knowledge-queue-table">
+                <thead><tr><th class="queue-check-col"></th><th>File</th><th>Pages</th><th>Progress</th><th>Status</th><th>Wordcount</th><th>Images</th><th>Drawings</th><th>Formulas</th><th></th></tr></thead>
+                <tbody id="knowledge-file-queue"><tr><td colspan="10" class="queue-empty">No files selected.</td></tr></tbody>
+              </table>
+            </div>
+            <div class="knowledge-embedding-settings">
+              <label class="setting-field">Snippet size (characters, max 5,000)<input id="knowledge-chunk-size" type="number" min="1" max="5000" step="1" value="2000"></label>
+              <label class="setting-field">Overlap (characters)<input id="knowledge-chunk-overlap" type="number" min="0" max="4999" step="1" value="200"></label>
+            </div>
+            <div class="knowledge-mode-actions">
+              <button id="run-parse-embed" class="load-model-button" type="button" disabled>PARSE AND EMBED</button>
+              <button id="run-parse" class="secondary-button" type="button" disabled>PARSE</button>
+              <button id="run-embed" class="secondary-button" type="button" disabled>EMBED</button>
+              <button id="knowledge-refresh-all-documents" class="secondary-button" type="button" disabled>REFRESH ALL DOCUMENTS</button>
+              <button id="stop-knowledge-job" class="danger-button" type="button" hidden>STOP</button>
+            </div>
+            <div class="setting-note">Only checked files are processed by Parse, Embed and Parse and Embed. Refresh all documents is a separate full rebuild for the selected library's assigned embedder: every PDF is reparsed with the current parser settings and every saved per-file chunk-size/overlap profile is re-embedded. If other libraries use the same embedder, their shared vector database is rebuilt too. Parsed-only files that have never been indexed with this embedder are excluded. The old vector table is replaced; original PDF/TXT source files are preserved. If the operation is interrupted, run Refresh all documents again to complete the rebuild.</div>
+            <details class="knowledge-parser-settings">
+              <summary>PDF parser settings</summary>
+              <div class="parser-settings-layout">
+                <section class="parser-settings-group">
+                  <h4>Text processing</h4>
+                  <div class="parser-settings-checks">
+                    <label class="setting-check" title="Remove line-break hyphenation when a word continues on the next line. Disabled automatically when Preserve layout is enabled."><input id="pdf-hyphen-fix" type="checkbox" checked> Fix hyphenated words</label>
+                    <label class="setting-check" title="Keep more of the PDF's original line breaks and layout instead of joining text into flowing paragraphs. This takes priority over hyphen fixing."><input id="pdf-preserve-layout" type="checkbox"> Preserve layout</label>
+                    <label class="setting-check" title="Detect and ignore repeated page-margin content such as running headers and footers where the margin check identifies it."><input id="pdf-margin-check" type="checkbox" checked> Enable margin check</label>
+                    <label class="setting-check" title="Add available PDF document metadata, such as title and author, to the extracted text output."><input id="pdf-include-metadata" type="checkbox" checked> Include metadata</label>
+                  </div>
+                </section>
+                <section class="parser-settings-group">
+                  <h4>Table detection</h4>
+                  <div class="parser-settings-checks">
+                    <label class="setting-check" title="Detect tables using visible ruling lines and cell borders."><input id="pdf-tables-lines" type="checkbox" checked> Tables with lines</label>
+                    <label class="setting-check" title="Detect tables from text alignment and spacing when visible cell borders are absent."><input id="pdf-tables-no-lines" type="checkbox"> Tables without lines</label>
+                  </div>
+                  <p class="setting-note">Methods are independent; enabling both runs both detectors.</p>
+                </section>
+                <section class="parser-settings-group">
+                  <h4>Media extraction</h4>
+                  <div class="parser-settings-checks">
+                    <label class="setting-check" title="Extract qualifying embedded/raster images and write image files referenced by the parsed text."><input id="pdf-save-images" type="checkbox"> Save images</label>
+                    <label class="setting-check" title="Extract qualifying vector drawings/diagrams and save them as separate media files."><input id="pdf-save-drawings" type="checkbox"> Save drawings</label>
+                    <label class="setting-check" title="Run formula extraction and include recognized mathematical expressions in the parsed text."><input id="pdf-save-formulas" type="checkbox"> Save formulas</label>
+                  </div>
+                </section>
+                <section class="parser-settings-group">
+                  <h4>Limits &amp; performance</h4>
+                  <div class="parser-settings-numbers">
+                    <label class="setting-field" title="Minimum pixel dimension for an image or drawing to be considered for extraction. Smaller items are skipped.">Media min size (px)<input id="pdf-min-size" type="number" min="10" max="5000" value="100"></label>
+                    <label class="setting-field" title="Maximum number of image/drawing items to extract from one PDF page.">Max media/page<input id="pdf-max-items" type="number" min="1" max="100" value="10"></label>
+                    <label class="setting-field" title="Number of parser worker processes. Zero selects the automatic limit based on available CPU cores and memory.">Parser cores (0 = max)<input id="pdf-parser-cores" type="number" min="0" max="64" value="0"></label>
+                  </div>
+                </section>
+              </div>
+            </details>
+            <div id="knowledge-pdf-progress-label" class="knowledge-progress-label" hidden>PDF parsing</div>
+            <progress id="knowledge-job-progress" class="knowledge-job-progress" max="100" value="0" aria-labelledby="knowledge-pdf-progress-label" hidden></progress>
+            <div id="knowledge-embedding-progress-label" class="knowledge-progress-label" hidden>Embedding</div>
+            <progress id="knowledge-embedding-progress" class="knowledge-job-progress knowledge-embedding-progress" max="100" value="0" aria-labelledby="knowledge-embedding-progress-label" hidden></progress>
+          </div>
+          <div class="knowledge-card knowledge-plagiarism-card">
+            <div class="knowledge-plagiarism-heading">
+              <h3>Semantic Plagiarism Check</h3>
+              <label class="setting-check"><input id="chat-use-plagiarism" type="checkbox"> Enable</label>
+            </div>
+            <p class="knowledge-import-help">Compare every chunk in the enabled documents using their existing vectors. At least two enabled documents are required. The check runs when you send a chat message.</p>
+            <div class="knowledge-plagiarism-fields">
+              <label class="setting-field" title="Maximum cosine distance accepted as a candidate. Lower values require closer semantic matches.">Maximum cosine distance<input id="chat-plagiarism-max-distance" type="number" min="0" max="2" step="0.01" value="0.20"></label>
+              <label class="setting-field" title="Minimum symmetric reranker score required after both chunk directions are scored. Ignored when reranking is disabled or unavailable.">Minimum reranker score<input id="chat-plagiarism-min-score" type="number" min="-100" max="100" step="0.01" value="0.00"></label>
+            </div>
+            <div id="knowledge-plagiarism-help" class="setting-note" role="status" aria-live="polite">Select at least two enabled documents to use this option.</div>
+          </div>
           <div class="knowledge-model-grid">
             <div class="knowledge-card knowledge-model-card">
               <div class="knowledge-model-heading-row">
@@ -167,92 +255,6 @@
                 <label class="setting-check"><input id="chat-use-reranker" type="checkbox" checked> Use reranker when loaded</label>
               </div>
             </div>
-          </div>
-          <div class="knowledge-card knowledge-plagiarism-card">
-            <div class="knowledge-plagiarism-heading">
-              <h3>Semantic Plagiarism Check</h3>
-              <label class="setting-check"><input id="chat-use-plagiarism" type="checkbox"> Enable</label>
-            </div>
-            <p class="knowledge-import-help">Compare every chunk in the enabled documents using their existing vectors. At least two enabled documents are required. The check runs when you send a chat message.</p>
-            <div class="knowledge-plagiarism-fields">
-              <label class="setting-field" title="Maximum cosine distance accepted as a candidate. Lower values require closer semantic matches.">Maximum cosine distance<input id="chat-plagiarism-max-distance" type="number" min="0" max="2" step="0.01" value="0.20"></label>
-              <label class="setting-field" title="Minimum symmetric reranker score required after both chunk directions are scored. Ignored when reranking is disabled or unavailable.">Minimum reranker score<input id="chat-plagiarism-min-score" type="number" min="-100" max="100" step="0.01" value="0.00"></label>
-            </div>
-            <div id="knowledge-plagiarism-help" class="setting-note" role="status" aria-live="polite">Select at least two enabled documents to use this option.</div>
-          </div>
-          <div class="knowledge-card knowledge-import-card">
-            <h3>Selected files</h3>
-            <p class="knowledge-import-help">Add PDFs, TXT files or folders. You can also drag PDF/TXT files directly into the table. Dropped files are copied into the application's imports folder; originals stay untouched.</p>
-            <div class="knowledge-target-grid">
-              <label class="setting-field" title="Selecting a target library activates its assigned embedder and prepares it for parsing/embedding.">Target library<select id="ingest-library"></select></label>
-              <label class="setting-field">Target topic<select id="ingest-topic"><option value="">Library root (unassigned)</option></select></label>
-            </div>
-            <div class="knowledge-button-row knowledge-queue-toolbar">
-              <button id="browse-knowledge-files" class="secondary-button" type="button">Add PDF/TXT files</button>
-              <button id="browse-knowledge-folder" class="secondary-button" type="button">Add folder</button>
-              <button id="remove-knowledge-selected" class="secondary-button" type="button" disabled>Remove selected</button>
-              <button id="clear-knowledge-queue" class="secondary-button" type="button" disabled>Remove all</button>
-            </div>
-            <div class="knowledge-queue-summary" id="knowledge-queue-summary">No files selected.</div>
-            <div class="knowledge-queue-wrap" id="knowledge-file-drop-zone" role="region" aria-label="PDF and TXT file drop area">
-              <table class="knowledge-queue-table">
-                <thead><tr><th class="queue-check-col"></th><th>File</th><th>Pages</th><th>Progress</th><th>Status</th><th>Wordcount</th><th>Images</th><th>Drawings</th><th>Formulas</th><th></th></tr></thead>
-                <tbody id="knowledge-file-queue"><tr><td colspan="10" class="queue-empty">No files selected.</td></tr></tbody>
-              </table>
-            </div>
-            <div class="knowledge-embedding-settings">
-              <label class="setting-field">Snippet size (characters, max 5,000)<input id="knowledge-chunk-size" type="number" min="1" max="5000" step="1" value="2000"></label>
-              <label class="setting-field">Overlap (characters)<input id="knowledge-chunk-overlap" type="number" min="0" max="4999" step="1" value="200"></label>
-            </div>
-            <div class="knowledge-mode-actions">
-              <button id="run-parse-embed" class="load-model-button" type="button" disabled>PARSE AND EMBED</button>
-              <button id="run-parse" class="secondary-button" type="button" disabled>PARSE</button>
-              <button id="run-embed" class="secondary-button" type="button" disabled>EMBED</button>
-              <button id="stop-knowledge-job" class="danger-button" type="button" hidden>STOP</button>
-            </div>
-            <div class="setting-note">Parse: reparse selected PDFs into TXT only. Embed: re-embed selected prepared TXT (PDFs use their existing TXT sidecar). Parse and embed: always reparse selected PDFs, reread selected TXT files, and re-embed every selected file, even when it was indexed before.</div>
-            <details class="knowledge-parser-settings">
-              <summary>PDF parser settings</summary>
-              <div class="parser-settings-layout">
-                <section class="parser-settings-group">
-                  <h4>Text processing</h4>
-                  <div class="parser-settings-checks">
-                    <label class="setting-check" title="Remove line-break hyphenation when a word continues on the next line. Disabled automatically when Preserve layout is enabled."><input id="pdf-hyphen-fix" type="checkbox" checked> Fix hyphenated words</label>
-                    <label class="setting-check" title="Keep more of the PDF's original line breaks and layout instead of joining text into flowing paragraphs. This takes priority over hyphen fixing."><input id="pdf-preserve-layout" type="checkbox"> Preserve layout</label>
-                    <label class="setting-check" title="Detect and ignore repeated page-margin content such as running headers and footers where the margin check identifies it."><input id="pdf-margin-check" type="checkbox" checked> Enable margin check</label>
-                    <label class="setting-check" title="Add available PDF document metadata, such as title and author, to the extracted text output."><input id="pdf-include-metadata" type="checkbox" checked> Include metadata</label>
-                  </div>
-                </section>
-                <section class="parser-settings-group">
-                  <h4>Table detection</h4>
-                  <div class="parser-settings-checks">
-                    <label class="setting-check" title="Detect tables using visible ruling lines and cell borders."><input id="pdf-tables-lines" type="checkbox" checked> Tables with lines</label>
-                    <label class="setting-check" title="Detect tables from text alignment and spacing when visible cell borders are absent."><input id="pdf-tables-no-lines" type="checkbox"> Tables without lines</label>
-                  </div>
-                  <p class="setting-note">Methods are independent; enabling both runs both detectors.</p>
-                </section>
-                <section class="parser-settings-group">
-                  <h4>Media extraction</h4>
-                  <div class="parser-settings-checks">
-                    <label class="setting-check" title="Extract qualifying embedded/raster images and write image files referenced by the parsed text."><input id="pdf-save-images" type="checkbox"> Save images</label>
-                    <label class="setting-check" title="Extract qualifying vector drawings/diagrams and save them as separate media files."><input id="pdf-save-drawings" type="checkbox"> Save drawings</label>
-                    <label class="setting-check" title="Run formula extraction and include recognized mathematical expressions in the parsed text."><input id="pdf-save-formulas" type="checkbox"> Save formulas</label>
-                  </div>
-                </section>
-                <section class="parser-settings-group">
-                  <h4>Limits &amp; performance</h4>
-                  <div class="parser-settings-numbers">
-                    <label class="setting-field" title="Minimum pixel dimension for an image or drawing to be considered for extraction. Smaller items are skipped.">Media min size (px)<input id="pdf-min-size" type="number" min="10" max="5000" value="100"></label>
-                    <label class="setting-field" title="Maximum number of image/drawing items to extract from one PDF page.">Max media/page<input id="pdf-max-items" type="number" min="1" max="100" value="10"></label>
-                    <label class="setting-field" title="Number of parser worker processes. Zero selects the automatic limit based on available CPU cores and memory.">Parser cores (0 = max)<input id="pdf-parser-cores" type="number" min="0" max="64" value="0"></label>
-                  </div>
-                </section>
-              </div>
-            </details>
-            <div id="knowledge-pdf-progress-label" class="knowledge-progress-label" hidden>PDF parsing</div>
-            <progress id="knowledge-job-progress" class="knowledge-job-progress" max="100" value="0" aria-labelledby="knowledge-pdf-progress-label" hidden></progress>
-            <div id="knowledge-embedding-progress-label" class="knowledge-progress-label" hidden>Embedding</div>
-            <progress id="knowledge-embedding-progress" class="knowledge-job-progress knowledge-embedding-progress" max="100" value="0" aria-labelledby="knowledge-embedding-progress-label" hidden></progress>
           </div>
           <div class="knowledge-storage-note">
             <strong id="knowledge-index-stats">0 documents · 0 chunks</strong>

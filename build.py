@@ -1,4 +1,4 @@
-"""Build the DocuVela onedir distribution and optional Windows installer.
+"""Build the InvenLens onedir distribution and optional Windows installer.
 
 Build the distributable folder:
     python build.py
@@ -39,11 +39,11 @@ except ImportError:  # Keep pure build helpers importable for tests and tooling.
 
 ROOT = Path(__file__).resolve().parent
 ENTRY_POINT = ROOT / "run.py"
-APP_NAME = "DocuVela"
-DISPLAY_NAME = "DocuVela"
-APP_ICON = ROOT / "frontend" / "static" / "icons" / "docuvela.ico"
+APP_NAME = "InvenLens"
+DISPLAY_NAME = "InvenLens"
+APP_ICON = ROOT / "frontend" / "static" / "icons" / "invenlens.ico"
 VERSION_FILE = ROOT / "VERSION"
-INSTALLER_SCRIPT = ROOT / "installer" / "DocuVela.iss"
+INSTALLER_SCRIPT = ROOT / "installer" / "InvenLens.iss"
 
 # Uvicorn imports these modules by name when selecting its runtime loop,
 # HTTP/WebSocket implementation, and lifespan handler.
@@ -178,7 +178,7 @@ def add_package_resources(options: list[str]) -> None:
 def parse_args() -> argparse.Namespace:
     """Parse options for the build script itself."""
     parser = argparse.ArgumentParser(
-        description="Build the DocuVela Windows onedir distribution and installer."
+        description="Build the InvenLens Windows onedir distribution and installer."
     )
     parser.add_argument(
         "--debug-console",
@@ -198,7 +198,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--installer-only",
         action="store_true",
-        help="Compile the installer from an existing dist/DocuVela folder.",
+        help="Compile the installer from an existing dist/InvenLens folder.",
     )
     return parser.parse_args()
 
@@ -210,16 +210,16 @@ def configure_parallel_build_environment() -> int:
     They only affect tools such as GNU Make, CMake, or build extensions that
     explicitly honor the corresponding environment variable.
     """
-    raw_jobs = os.environ.get("DOCUVELA_BUILD_JOBS", "8")
+    raw_jobs = os.environ.get("INVENLENS_BUILD_JOBS", "8")
     try:
         jobs = int(raw_jobs)
     except ValueError as exc:
         raise SystemExit(
-            f"DOCUVELA_BUILD_JOBS must be a positive integer, got: {raw_jobs!r}"
+            f"INVENLENS_BUILD_JOBS must be a positive integer, got: {raw_jobs!r}"
         ) from exc
 
     if jobs < 1:
-        raise SystemExit("DOCUVELA_BUILD_JOBS must be at least 1.")
+        raise SystemExit("INVENLENS_BUILD_JOBS must be at least 1.")
 
     # setdefault respects explicit settings supplied by the caller.
     os.environ.setdefault("MAKEFLAGS", f"-j{jobs}")
@@ -265,8 +265,8 @@ def write_pyinstaller_version_file(version: str) -> Path:
           StringStruct('CompanyName', {DISPLAY_NAME!r}),
           StringStruct('FileDescription', '{DISPLAY_NAME} local document workspace'),
           StringStruct('FileVersion', {version!r}),
-          StringStruct('InternalName', 'DocuVela'),
-          StringStruct('OriginalFilename', 'DocuVela.exe'),
+          StringStruct('InternalName', 'InvenLens'),
+          StringStruct('OriginalFilename', 'InvenLens.exe'),
           StringStruct('ProductName', {DISPLAY_NAME!r}),
           StringStruct('ProductVersion', {version!r})
         ]
@@ -323,7 +323,7 @@ def clean_build_outputs() -> None:
         dist_directory / APP_NAME,
         dist_directory / "installer",
         # Remove generated output from the former executable identity so a
-        # stale binary cannot be mistaken for the current DocuVela build.
+        # stale binary cannot be mistaken for the current InvenLens build.
         dist_directory / "ModelChat",
     )
     for directory in generated_directories:
@@ -360,7 +360,7 @@ def compile_installer(version: str) -> Path:
     print(f"\nCompiling Windows installer with: {compiler}")
     subprocess.run(command, cwd=ROOT, check=True)
 
-    installer = output / f"DocuVela-Setup-{version}.exe"
+    installer = output / f"InvenLens-Setup-{version}.exe"
     if not installer.is_file():
         raise SystemExit(f"Inno Setup completed without producing {installer}")
     print(f"Installer complete: {installer}")
@@ -373,13 +373,13 @@ def main() -> None:
     version = read_app_version()
 
     if os.name != "nt":
-        raise SystemExit("The DocuVela Windows build/installer script must run on Windows.")
+        raise SystemExit("The InvenLens Windows build/installer script must run on Windows.")
     if sys.version_info < (3, 11):
-        raise SystemExit("DocuVela packaging requires Python 3.11 or newer.")
+        raise SystemExit("InvenLens packaging requires Python 3.11 or newer.")
     if not args.installer_only:
         if PyInstaller is None:
             raise SystemExit(
-                "PyInstaller is missing from this environment. Activate the DocuVela build environment and retry."
+                "PyInstaller is missing from this environment. Activate the InvenLens build environment and retry."
             )
         try:
             pyinstaller_major = int(PyInstaller.__version__.split(".", 1)[0])
@@ -387,7 +387,7 @@ def main() -> None:
             pyinstaller_major = 0
         if pyinstaller_major < 6:
             raise SystemExit(
-                "DocuVela's onedir layout requires PyInstaller 6 or newer. "
+                "InvenLens's onedir layout requires PyInstaller 6 or newer. "
                 "Upgrade PyInstaller in the build environment and retry."
             )
     if args.installer and find_inno_compiler() is None:
@@ -472,8 +472,8 @@ def main() -> None:
     print("llama-cpp-python: using the active environment; no reinstall is performed.")
     print("Package collection: targeted; collect_all() is not used.")
     if args.clean_build:
-        print("Clean build preserves unrelated/user folders under dist; DocuVela never searches them for models.")
-    print("Output layout: dist/DocuVela/DocuVela.exe + dist/DocuVela/_internal/.")
+        print("Clean build preserves unrelated/user folders under dist; InvenLens never searches them for models.")
+    print("Output layout: dist/InvenLens/InvenLens.exe + dist/InvenLens/_internal/.")
     print("Writable models, Knowledge data, settings, logs and temp are stored under APP_DATA_DIR.")
     print("Runtime packaging: onedir (no per-launch PyInstaller _MEI extraction).")
     if args.debug_console:

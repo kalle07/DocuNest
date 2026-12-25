@@ -353,17 +353,22 @@ async function runKnowledgeModelOperation(operationKind, modelKind, statusElemen
  */
 function updateKnowledgeModeButtons() {
   const visible = selectedKnowledgeEntries.filter(entry => !excludedKnowledgePaths.has(String(entry.path).toLowerCase()));
-  const hasPdf = visible.some(entry => entry.type === 'PDF' && entry.valid !== false);
-  const hasTxt = visible.some(entry => entry.type === 'TXT' || (entry.type === 'PDF' && entry.txt_exists));
-  const hasProcessable = visible.some(entry => entry.type === 'TXT' || (entry.type === 'PDF' && entry.valid !== false));
+  // The per-file checkbox is the single source of truth for every queue action.
+  // Unchecked rows remain visible but must not enable or enter an ingestion job.
+  const checked = visible.filter(entry => entry.selected === true);
+  const hasPdf = checked.some(entry => entry.type === 'PDF' && entry.valid !== false);
+  const hasTxt = checked.some(entry => entry.type === 'TXT' || (entry.type === 'PDF' && entry.txt_exists));
+  const hasProcessable = checked.some(entry => entry.type === 'TXT' || (entry.type === 'PDF' && entry.valid !== false));
   const runParseEmbed = document.getElementById('run-parse-embed');
   const runParse = document.getElementById('run-parse');
   const runEmbed = document.getElementById('run-embed');
   const removeSelected = document.getElementById('remove-knowledge-selected');
   const clearQueue = document.getElementById('clear-knowledge-queue');
+  const refreshAll = document.getElementById('knowledge-refresh-all-documents');
   if (runParseEmbed) runParseEmbed.disabled = knowledgeJobRunning || !hasProcessable || !knowledgeEmbedderLoaded;
   if (runParse) runParse.disabled = knowledgeJobRunning || !hasPdf;
   if (runEmbed) runEmbed.disabled = knowledgeJobRunning || !hasTxt || !knowledgeEmbedderLoaded;
+  if (refreshAll) refreshAll.disabled = knowledgeJobRunning || !ingestLibrarySelect?.value || !knowledgeEmbedderLoaded;
   const stopButton = document.getElementById('stop-knowledge-job');
   if (stopButton) {
     stopButton.hidden = !(knowledgeJobRunning && (activeKnowledgeJobId || activeKnowledgeIngestionOperation));
@@ -445,7 +450,8 @@ function renderKnowledgeQueue() {
     .filter(value => value !== null && value !== undefined && Number.isFinite(Number(value)));
   const totalWords = knownWordCounts.reduce((sum, value) => sum + Number(value), 0);
   const wordSummary = knownWordCounts.length ? ` · ${totalWords.toLocaleString()} PDF words` : '';
-  knowledgeQueueSummary.textContent = `${visible.length} files · ${pdfs.length} PDFs · ${txts.length} TXT files · ${pages.toLocaleString()} PDF pages${wordSummary}`;
+  const checkedCount = visible.filter(entry => entry.selected === true).length;
+  knowledgeQueueSummary.textContent = `${visible.length} files · ${checkedCount} checked · ${pdfs.length} PDFs · ${txts.length} TXT files · ${pages.toLocaleString()} PDF pages${wordSummary}`;
   updateKnowledgeModeButtons();
 }
 
@@ -632,11 +638,17 @@ async function finalizeKnowledgeImport(staged) {
 }
 
 const NATIVE_IMPORT_INBOX_RETRY_DELAYS_MS = [400, 800];
-const NATIVE_IMPORT_INBOX_FAILURE_THRESHOLD = 3;
+const NATIVE_IMPORT_INBOX_POLL_INTERVAL_MS = 2000;
+const NATIVE_IMPORT_INBOX_BACKOFF_DELAYS_MS = [2000, 4000, 8000, 8000, 16000, 30000];
+const NATIVE_IMPORT_INBOX_WARNING_AFTER_MS = 20000;
 let nativeImportInboxPollTimer = null;
 let nativeImportInboxPolling = false;
+let nativeImportInboxPollingStarted = false;
+let nativeImportInboxPollAgain = false;
 let nativeImportInboxConsecutiveFailures = 0;
+let nativeImportInboxFirstFailureAt = null;
 let nativeImportInboxFailureActive = false;
+let nativeImportInboxWakeHandlersBound = false;
 const nativeImportInboxProcessing = new Set();
 const nativeImportInboxRetryAfter = new Map();
 
@@ -718,13 +730,14 @@ async function fetchNativeImportInboxPending() {
  * @returns {Promise<void>} Resolves after the current inbox poll.
  */
 async function pollNativeImportInbox() {
-  if (nativeImportInboxPolling) return;
+  if (nativeImportInboxPolling) return null;
   nativeImportInboxPolling = true;
   try {
     const response = await fetchNativeImportInboxPending();
     // Any successful inbox response ends the outage and resets the
-    // consecutive-failure counter. A later sustained failure is a new incident.
+    // consecutive-failure timer. A later failure is a new incident.
     nativeImportInboxConsecutiveFailures = 0;
+    nativeImportInboxFirstFailureAt = null;
     nativeImportInboxFailureActive = false;
     const pending = Array.isArray(response.imports) ? response.imports : [];
     for (const item of pending) {
@@ -735,32 +748,72 @@ async function pollNativeImportInbox() {
       // Process one request at a time because duplicate decisions use a modal.
       break;
     }
+    return true;
   } catch (error) {
-    // This inbox is an optional integration. A single failed poll can be caused
-    // by a transient local-server restart or browser network interruption, so
-    // only report it after several consecutive poll cycles fail.
     nativeImportInboxConsecutiveFailures += 1;
-    if (!nativeImportInboxFailureActive
-        && nativeImportInboxConsecutiveFailures >= NATIVE_IMPORT_INBOX_FAILURE_THRESHOLD) {
+    if (nativeImportInboxFirstFailureAt === null) {
+      nativeImportInboxFirstFailureAt = Date.now();
+    }
+    const outageDuration = Date.now() - nativeImportInboxFirstFailureAt;
+    if (!nativeImportInboxFailureActive && outageDuration >= NATIVE_IMPORT_INBOX_WARNING_AFTER_MS) {
       nativeImportInboxFailureActive = true;
       appendKnowledgeActivityLog('warning', 'FILE MANAGER',
-        `File-manager import inbox remains unavailable after ${nativeImportInboxConsecutiveFailures} consecutive checks: ${error.message || error}. Native file-manager imports may be delayed.`);
+        `File-manager import inbox has been unavailable for ${Math.round(outageDuration / 1000)} seconds: ${error.message || error}. Retrying automatically.`);
     }
+    return false;
   } finally {
     nativeImportInboxPolling = false;
   }
 }
 
+function scheduleNativeImportInboxPoll(delayMs) {
+  if (!nativeImportInboxPollingStarted) return;
+  if (nativeImportInboxPollTimer !== null) {
+    window.clearTimeout(nativeImportInboxPollTimer);
+  }
+  nativeImportInboxPollTimer = window.setTimeout(async () => {
+    nativeImportInboxPollTimer = null;
+    const succeeded = await pollNativeImportInbox();
+    if (nativeImportInboxPollAgain) {
+      nativeImportInboxPollAgain = false;
+      scheduleNativeImportInboxPoll(0);
+      return;
+    }
+    const nextDelay = succeeded
+      ? NATIVE_IMPORT_INBOX_POLL_INTERVAL_MS
+      : NATIVE_IMPORT_INBOX_BACKOFF_DELAYS_MS[
+        Math.min(Math.max(0, nativeImportInboxConsecutiveFailures - 1),
+          NATIVE_IMPORT_INBOX_BACKOFF_DELAYS_MS.length - 1)
+      ];
+    scheduleNativeImportInboxPoll(nextDelay);
+  }, Math.max(0, Number(delayMs) || 0));
+}
+
+/** Wake the poller after browser connectivity or tab visibility returns. */
+function wakeNativeImportInboxPolling() {
+  if (!nativeImportInboxPollingStarted) return;
+  if (document.visibilityState === 'hidden') return;
+  if (nativeImportInboxPolling) {
+    nativeImportInboxPollAgain = true;
+    return;
+  }
+  scheduleNativeImportInboxPoll(0);
+}
+
 /** Starts the browser-side consumer for Explorer/Nautilus/Dolphin import requests. */
 function startNativeImportInboxPolling() {
-  if (nativeImportInboxPollTimer !== null) return;
-  const tick = async () => {
-    await pollNativeImportInbox();
-    nativeImportInboxPollTimer = window.setTimeout(tick, 2000);
-  };
-  // Give KnowledgeService a short additional moment after the first successful
-  // API status response before checking its optional helper inbox.
-  nativeImportInboxPollTimer = window.setTimeout(tick, 750);
+  if (nativeImportInboxPollingStarted) return;
+  nativeImportInboxPollingStarted = true;
+  if (!nativeImportInboxWakeHandlersBound) {
+    window.addEventListener('online', wakeNativeImportInboxPolling);
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') wakeNativeImportInboxPolling();
+    });
+    nativeImportInboxWakeHandlersBound = true;
+  }
+  // Read the durable inbox immediately once startup model restoration is
+  // terminal. If the browser opens later, this runs immediately on that page.
+  scheduleNativeImportInboxPoll(0);
 }
 
 /**
@@ -1500,48 +1553,131 @@ async function stopKnowledgeIngestion() {
 }
 
 /**
- * Resolves a same-name conflict in the selected topic.
- * OK renames the incoming managed copies; Cancel leaves them unchanged so the
- * user can select another topic and retry.
+ * Ask how to resolve same-name files already stored in the destination topic.
+ * A copy creates a distinct managed source; overwrite replaces only an
+ * InvenLens-managed source and then retries the requested ingestion mode.
+ *
+ * @param {Object} detail - Duplicate conflict response from the ingest API.
+ * @param {string} mode - Requested parse/embed mode, used for accurate wording.
+ * @returns {Promise<boolean>} Whether ingestion should be retried.
  */
-async function resolveKnowledgeFilenameConflicts(detail) {
+async function resolveKnowledgeFilenameConflicts(detail, mode) {
   const conflicts = Array.isArray(detail?.conflicts) ? detail.conflicts : [];
   if (!conflicts.length) return false;
-  const canRename = conflicts.every(item => {
-    const path = String(item.path || '').replaceAll('\\', '/').toLowerCase();
-    return path.includes('/knowledge/imports/');
+  const safe = value => escapeHtml(String(value ?? ''));
+  const operationText = mode === 'parse' ? 'parse it again'
+    : mode === 'embed' ? 'embed it again' : 'parse and embed it again';
+  const dialogId = 'knowledge-duplicate-ingestion-dialog';
+  let dialog = document.getElementById(dialogId);
+  if (!dialog) {
+    dialog = document.createElement('dialog');
+    dialog.id = dialogId;
+    dialog.className = 'knowledge-duplicate-import-dialog';
+    document.body.appendChild(dialog);
+  }
+  dialog.innerHTML = `
+    <form method="dialog" class="knowledge-duplicate-import-modal">
+      <header class="knowledge-modal-header">
+        <div>
+          <h2>File already exists in this topic</h2>
+          <p>InvenLens found a file with the same name in the selected topic. Choose what to do with each selected file.</p>
+        </div>
+        <button class="icon-button" type="button" data-ingest-duplicate-cancel aria-label="Cancel ingestion">×</button>
+      </header>
+      <p class="knowledge-duplicate-group-existing">
+        <strong>Create a separate copy:</strong> keep the existing file and process a new copy. 
+        <strong>Overwrite:</strong> replace the stored file and ${safe(operationText)}. Overwriting changes the managed source used by every topic or library that references it. External originals are never overwritten.
+      </p>
+      <div class="knowledge-duplicate-groups">
+        ${conflicts.map((item, index) => `
+          <section class="knowledge-duplicate-group">
+            <div class="knowledge-duplicate-group-title">${safe(item.file_name || item.path)}</div>
+            <div class="knowledge-duplicate-group-existing">Already stored in ${safe(item.topic_name || 'the selected topic')}:<br>${safe(item.existing_path)}</div>
+            ${!item.overwrite_allowed
+              ? '<div class="knowledge-duplicate-group-meta">Overwrite is unavailable because the existing file is outside InvenLens-managed imports. You can create a separate copy.</div>'
+              : (mode === 'embed' && /\.pdf$/i.test(String(item.path || ''))
+                ? '<div class="knowledge-duplicate-group-meta">A PDF overwrite would make its parsed TXT sidecar stale. Use Parse and Embed to replace and rebuild it, or create a separate copy.</div>' : '')}
+            <label>What should InvenLens do?
+              <select data-ingest-duplicate-index="${index}">
+                <option value="" selected disabled>Choose an action</option>
+                <option value="copy">Create a separate copy and process it</option>
+                ${item.overwrite_allowed && !(mode === 'embed' && /\.pdf$/i.test(String(item.path || ''))) ? `<option value="overwrite">Overwrite existing file and ${safe(operationText)}</option>` : ''}
+              </select>
+            </label>
+          </section>`).join('')}
+      </div>
+      <footer class="knowledge-duplicate-actions">
+        <button type="button" class="secondary-button" data-ingest-duplicate-cancel>Cancel ${mode === 'parse' ? 'parsing' : mode === 'embed' ? 'embedding' : 'Parse and Embed'}</button>
+        <button type="button" class="primary-button" data-ingest-duplicate-continue disabled>Continue</button>
+      </footer>
+    </form>`;
+
+  const selects = [...dialog.querySelectorAll('[data-ingest-duplicate-index]')];
+  const continueButton = dialog.querySelector('[data-ingest-duplicate-continue]');
+  const updateContinueState = () => {
+    if (continueButton) continueButton.disabled = selects.some(select => !select.value);
+  };
+  selects.forEach(select => select.addEventListener('change', updateContinueState));
+
+  const decisions = await new Promise(resolve => {
+    let settled = false;
+    const finish = value => {
+      if (settled) return;
+      settled = true;
+      if (dialog.open) dialog.close();
+      resolve(value);
+    };
+    dialog.querySelectorAll('[data-ingest-duplicate-cancel]').forEach(button => {
+      button.addEventListener('click', () => finish(null), {once: true});
+    });
+    continueButton?.addEventListener('click', () => {
+      finish(selects.map((select, index) => ({
+        incoming_path: String(conflicts[index].path),
+        existing_path: String(conflicts[index].existing_path),
+        topic_id: conflicts[index].topic_id || null,
+        action: select.value,
+      })));
+    }, {once: true});
+    dialog.addEventListener('cancel', event => {
+      event.preventDefault();
+      finish(null);
+    }, {once: true});
+    dialog.addEventListener('close', () => finish(null), {once: true});
+    dialog.showModal();
   });
-  const names = [...new Set(conflicts.map(item => `${item.file_name} → ${item.topic_name}`))];
-  const message = `${detail.message || 'A file with the same name already exists in the destination topic.'}\n\n`
-    + names.join('\n') + '\n\n'
-    + (canRename
-      ? 'Choose OK to rename the incoming file copies automatically and continue. Choose Cancel to keep their names and select a different topic.'
-      : 'Rename the source file in Explorer or select a different topic, then retry.');
-  if (!canRename || !window.confirm(message)) {
-    knowledgeJobStatus.textContent = 'Ingestion not started. Rename the selected file(s) or choose a topic where the same filename does not exist.';
+  if (!decisions) {
+    knowledgeJobStatus.textContent = 'Ingestion cancelled. No existing files were changed.';
     return false;
   }
 
-  const replacements = new Map();
-  for (const conflict of conflicts) {
-    const renamed = await knowledgeApi('/api/knowledge/imports/rename', {
-      method: 'POST',
-      body: JSON.stringify({path: conflict.path, name: conflict.suggested_name}),
-    });
-    replacements.set(String(conflict.path).toLowerCase(), renamed.path);
-  }
-  selectedKnowledgePaths = selectedKnowledgePaths.map(path =>
+  const resolved = await knowledgeApi('/api/knowledge/ingest/resolve-duplicates', {
+    method: 'POST',
+    body: JSON.stringify({library_id: ingestLibrarySelect.value, mode, decisions}),
+  });
+  const replacements = new Map(Object.entries(resolved.path_map || {}).map(
+    ([incoming, destination]) => [String(incoming).toLowerCase(), String(destination)]
+  ));
+  selectedKnowledgePaths = [...new Set(selectedKnowledgePaths.map(path =>
     replacements.get(String(path).toLowerCase()) || path
+  ))];
+  const mergedEntries = new Map();
+  for (const entry of selectedKnowledgeEntries) {
+    const nextPath = replacements.get(String(entry.path).toLowerCase());
+    const updated = nextPath ? {
+      ...entry, path: nextPath, name: nextPath.split(/[\\/]/).pop(),
+      status: 'Ready to process', progress: '—',
+    } : entry;
+    const key = String(updated.path).toLowerCase();
+    const prior = mergedEntries.get(key);
+    mergedEntries.set(key, prior ? {...prior, ...updated, selected: Boolean(prior.selected || updated.selected)} : updated);
+  }
+  selectedKnowledgeEntries = [...mergedEntries.values()].sort(
+    (a, b) => String(a.path).localeCompare(String(b.path))
   );
-  const currentPaths = new Set(selectedKnowledgePaths.map(path => String(path).toLowerCase()));
-  selectedKnowledgeEntries = selectedKnowledgeEntries
-    .filter(entry => currentPaths.has(String(entry.path).toLowerCase()))
-    .map(entry => {
-      const nextPath = replacements.get(String(entry.path).toLowerCase());
-      return nextPath ? {...entry, path: nextPath, name: nextPath.split(/[\\/]/).pop(), status: 'Ready to process'} : entry;
-    });
   await scanKnowledgePaths(selectedKnowledgePaths, {selectNew: false});
-  knowledgeJobStatus.textContent = `Renamed ${replacements.size} incoming file(s). Retrying ingestion…`;
+  const copies = (resolved.results || []).filter(item => item.action === 'copy').length;
+  const overwritten = (resolved.results || []).filter(item => item.action === 'overwrite').length;
+  knowledgeJobStatus.textContent = `Duplicate decisions applied: ${copies} separate copy/copies created; ${overwritten} existing file(s) overwritten. Retrying ${mode.replaceAll('_', ' ')}…`;
   return true;
 }
 
@@ -1553,11 +1689,36 @@ async function resolveKnowledgeFilenameConflicts(detail) {
  * @throws {Error} If the operation cannot complete.
  */
 async function startKnowledgeIngestion(mode) {
+  const refreshAllMode = mode === 'refresh_all';
   const visibleEntries = selectedKnowledgeEntries.filter(entry => !excludedKnowledgePaths.has(String(entry.path).toLowerCase()));
-  if (!visibleEntries.length) return;
+  const checkedEntries = visibleEntries.filter(entry => entry.selected === true);
+  if (!refreshAllMode && !checkedEntries.length) {
+    knowledgeJobStatus.textContent = 'Select at least one file in the queue before starting ingestion.';
+    return;
+  }
+
+  // Refresh all is embedder-scoped and intentionally ignores the transient
+  // queue checkboxes. Normal ingestion remains restricted to checked rows.
+  const ingestionEntries = refreshAllMode ? [] : checkedEntries.filter(entry => {
+    if (mode === 'parse') return entry.type === 'PDF' && entry.valid !== false;
+    if (mode === 'embed') return entry.type === 'TXT' || (entry.type === 'PDF' && entry.txt_exists);
+    return entry.type === 'TXT' || (entry.type === 'PDF' && entry.valid !== false);
+  });
+  const ingestionPaths = [...new Set(ingestionEntries.map(entry => String(entry.path)))];
+  if (!refreshAllMode && !ingestionPaths.length) {
+    knowledgeJobStatus.textContent = mode === 'parse'
+      ? 'Select at least one valid PDF to parse.'
+      : mode === 'embed'
+        ? 'Select a prepared TXT file or a PDF with an existing TXT sidecar to embed.'
+        : 'Select at least one valid PDF or TXT file to parse and embed.';
+    return;
+  }
   knowledgeJobRunning = true;
   updateKnowledgeModeButtons();
-  const modeLabels = {parse_and_embed: 'Parse and embed', parse: 'Parse', embed: 'Embed'};
+  const modeLabels = {
+    parse_and_embed: 'Parse and embed', parse: 'Parse', embed: 'Embed',
+    refresh_all: 'Refresh all documents',
+  };
   knowledgeJobStatus.textContent = `Queueing ${modeLabels[mode]}…`;
   knowledgeJobProgress.hidden = true;
   knowledgeJobProgress.value = 0;
@@ -1566,7 +1727,7 @@ async function startKnowledgeIngestion(mode) {
   knowledgeEmbeddingProgress.value = 0;
   knowledgeEmbeddingProgressLabel.hidden = true;
   knowledgeJobDetails.textContent = '';
-  let retryAfterRename = false;
+  let retryAfterDuplicateResolution = false;
   let operation = null;
   try {
     const coordinator = window.operationCoordinator;
@@ -1574,15 +1735,22 @@ async function startKnowledgeIngestion(mode) {
     operation = await coordinator.start('knowledge.ingestion', {scope: 'knowledge.ingestion'});
     activeKnowledgeIngestionOperation = operation;
     updateKnowledgeModeButtons();
-    const ingestBody = JSON.stringify({
-        paths: selectedKnowledgePaths, exclude_paths: [...excludedKnowledgePaths],
-        library_id: ingestLibrarySelect.value, topic_id: ingestTopicSelect.value || null, mode,
-        parser_config: getPdfParserSettings(),
-        ...getKnowledgeChunkSettings()
-    });
+    const ingestBody = refreshAllMode
+      ? JSON.stringify({parser_config: getPdfParserSettings()})
+      : JSON.stringify({
+          // Send only checked queue rows. Unchecked files are never reintroduced
+          // by a selected folder or import batch path.
+          paths: ingestionPaths, exclude_paths: [...excludedKnowledgePaths],
+          library_id: ingestLibrarySelect.value, topic_id: ingestTopicSelect.value || null, mode,
+          parser_config: getPdfParserSettings(),
+          ...getKnowledgeChunkSettings()
+        });
+    const ingestUrl = refreshAllMode
+      ? `/api/knowledge/libraries/${encodeURIComponent(ingestLibrarySelect.value)}/refresh-all`
+      : '/api/knowledge/ingest';
     let started;
     try {
-      const {response} = await coordinator.request(operation, '/api/knowledge/ingest', {
+      const {response} = await coordinator.request(operation, ingestUrl, {
         method: 'POST', body: ingestBody,
       });
       started = await readApiJson(response, 'Could not queue Knowledge ingestion.');
@@ -1735,7 +1903,7 @@ async function startKnowledgeIngestion(mode) {
     const detail = error.payload?.detail;
     if (error.status === 409 && detail?.code === 'duplicate_filename') {
       try {
-        retryAfterRename = await resolveKnowledgeFilenameConflicts(detail);
+        retryAfterDuplicateResolution = await resolveKnowledgeFilenameConflicts(detail, mode);
       } catch (renameError) {
         knowledgeJobStatus.textContent = `Could not rename the incoming file: ${renameError.message || renameError}`;
       }
@@ -1758,7 +1926,29 @@ async function startKnowledgeIngestion(mode) {
     updateKnowledgeModeButtons();
     renderKnowledgeQueue();
   }
-  if (retryAfterRename) await startKnowledgeIngestion(mode);
+  if (retryAfterDuplicateResolution) await startKnowledgeIngestion(mode);
+}
+
+
+/**
+ * Confirm and start a destructive rebuild for the selected library's assigned embedder.
+ * @returns {Promise<void>} Resolves after the refresh job is submitted or cancelled.
+ */
+async function startKnowledgeRefreshAllDocuments() {
+  const libraryId = String(ingestLibrarySelect?.value || '').trim();
+  if (!libraryId) {
+    knowledgeJobStatus.textContent = 'Select a library before refreshing its documents.';
+    return;
+  }
+  const libraryName = ingestLibrarySelect.selectedOptions?.[0]?.textContent?.trim() || libraryId;
+  const accepted = window.confirm(
+    `Refresh all documents for "${libraryName}" and its assigned embedder?\n\n` +
+    'Every PDF will be reparsed using the current PDF parser settings. All saved per-file chunk-size/overlap profiles will be rebuilt using this exact embedder. Other libraries assigned to the same embedder share this vector database and will be included. Parsed-only files that were never indexed with this embedder are excluded.\n\n' +
+    'The existing vector table will be replaced with the current database structure. Original PDF/TXT files will not be deleted. If the refresh is interrupted, the index will be incomplete; run Refresh all documents again.\n\n' +
+    'Continue?'
+  );
+  if (!accepted) return;
+  await startKnowledgeIngestion('refresh_all');
 }
 
 // Library Management has its own scope; browsing it does not change the active chat.
@@ -2156,6 +2346,11 @@ document.getElementById('browse-knowledge-folder')?.addEventListener('click', ()
 document.getElementById('run-parse-embed')?.addEventListener('click', () => startKnowledgeIngestion('parse_and_embed'));
 document.getElementById('run-parse')?.addEventListener('click', () => startKnowledgeIngestion('parse'));
 document.getElementById('run-embed')?.addEventListener('click', () => startKnowledgeIngestion('embed'));
+document.getElementById('knowledge-refresh-all-documents')?.addEventListener('click', () => {
+  startKnowledgeRefreshAllDocuments().catch(error => {
+    knowledgeJobStatus.textContent = `Refresh all documents failed: ${error.message || error}`;
+  });
+});
 document.getElementById('stop-knowledge-job')?.addEventListener('click', () => stopKnowledgeIngestion());
 document.getElementById('remove-knowledge-selected')?.addEventListener('click', () => {
   for (const entry of selectedKnowledgeEntries) {

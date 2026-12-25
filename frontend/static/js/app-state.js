@@ -135,7 +135,7 @@ const knowledgeJobDetailsCopyButton = document.getElementById('knowledge-job-det
 const knowledgeLogViewport = document.getElementById('knowledge-log-viewport');
 const knowledgeActivityEvents = document.getElementById('knowledge-activity-events');
 const knowledgeActivityClearButton = document.getElementById('knowledge-activity-clear');
-const KNOWLEDGE_ACTIVITY_STORAGE_KEY = 'docuvela-knowledge-activity-v1';
+const KNOWLEDGE_ACTIVITY_STORAGE_KEY = 'invenlens-knowledge-activity-v1';
 const KNOWLEDGE_ACTIVITY_MAX_ENTRIES = 1000;
 let knowledgeActivityEntries = [];
 if (knowledgeLogViewport && knowledgeJobDetails && typeof MutationObserver !== 'undefined') {
@@ -412,7 +412,7 @@ if (window.marked) {
  * Persistent warning/error log. Routine status updates are intentionally ignored.
  * Only the five most recent warnings and errors remain visible and persisted.
  */
-const APP_LOG_STORAGE_KEY = 'docuvela-activity-log-v1';
+const APP_LOG_STORAGE_KEY = 'invenlens-activity-log-v1';
 const APP_LOG_MAX_ENTRIES = 5;
 const appLogViewport = document.getElementById('app-log-viewport');
 const appLogLines = document.getElementById('app-log-lines');

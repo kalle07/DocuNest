@@ -767,7 +767,7 @@ function appendKnowledgeDocumentRow(
         event.stopPropagation();
         try {
           if (typeof attachKnowledgeDocumentToChat !== 'function') {
-            throw new Error('Chat attachment controls are not ready. Refresh DocuVela and try again.');
+            throw new Error('Chat attachment controls are not ready. Refresh InvenLens and try again.');
           }
           await attachKnowledgeDocumentToChat(docInfo.id, displayName);
           renderKnowledgeTree();

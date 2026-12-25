@@ -1,4 +1,4 @@
-"""Launch DocuVela's Tkinter control window and background local web server."""
+"""Launch InvenLens's Tkinter control window and background local web server."""
 
 from __future__ import annotations
 
@@ -124,7 +124,7 @@ def configure_runtime_temp_directory() -> Path:
     """Create a process-specific temp directory under persistent user data.
 
     PyInstaller onedir does not extract into a random _MEI folder. Runtime temp
-    files are instead scoped to this DocuVela process and removed on exit.
+    files are instead scoped to this InvenLens process and removed on exit.
     Stale per-process folders from crashes are removed when their PID is gone.
     """
     temp_root = APP_DATA_DIR / "temp"
@@ -142,7 +142,7 @@ def configure_runtime_temp_directory() -> Path:
             try:
                 shutil.rmtree(candidate)
             except OSError:
-                logging.getLogger("docuvela.desktop").warning(
+                logging.getLogger("invenlens.desktop").warning(
                     "Could not remove stale temporary directory: %s",
                     candidate,
                     exc_info=True,
@@ -157,13 +157,13 @@ def configure_runtime_temp_directory() -> Path:
 
 
 def cleanup_runtime_temp_directory(path: Path) -> None:
-    """Remove only this process's DocuVela temporary directory."""
+    """Remove only this process's InvenLens temporary directory."""
     try:
         shutil.rmtree(path)
     except FileNotFoundError:
         return
     except OSError:
-        logging.getLogger("docuvela.desktop").warning(
+        logging.getLogger("invenlens.desktop").warning(
             "Could not remove runtime temporary directory: %s", path, exc_info=True
         )
 
@@ -187,7 +187,7 @@ def configure_windowed_streams() -> Path:
     global _RUNTIME_LOG_STREAM
 
     log_directory = APP_DATA_DIR / "logs"
-    log_path = log_directory / "docuvela-runtime.log"
+    log_path = log_directory / "invenlens-runtime.log"
     if sys.stdout is not None and sys.stderr is not None:
         return log_path
 
@@ -257,7 +257,7 @@ def _format_model_initialization_result(payload: dict[str, Any]) -> str:
     return result
 
 
-class DocuVelaDesktopApp:
+class InvenLensDesktopApp:
     """Own the taskbar window, model downloads, and background Uvicorn server."""
 
     def __init__(self, *, host: str, port: int) -> None:
@@ -273,7 +273,7 @@ class DocuVelaDesktopApp:
         self.url = f"http://{host}:{port}"
         self.data_directory = APP_DATA_DIR
         self.log_directory = APP_DATA_DIR / "logs"
-        self.log_path = self.log_directory / "docuvela-runtime.log"
+        self.log_path = self.log_directory / "invenlens-runtime.log"
         self.exit_requested = False
         self.startup_error_shown = False
         self.server_error: BaseException | None = None
@@ -315,20 +315,20 @@ class DocuVelaDesktopApp:
         )
         self.server_thread = threading.Thread(
             target=self._serve,
-            name="docuvela-uvicorn",
+            name="invenlens-uvicorn",
             daemon=False,
         )
 
         self.root = tk.Tk()
-        self.root.title("DocuVela")
+        self.root.title("InvenLens")
         self._tk_logo_image = None
-        logo_png = _bundled_resource_path("frontend/static/icons/docuvela-48.png")
-        logo_ico = _bundled_resource_path("frontend/static/icons/docuvela.ico")
+        logo_png = _bundled_resource_path("frontend/static/icons/invenlens-48.png")
+        logo_ico = _bundled_resource_path("frontend/static/icons/invenlens.ico")
         try:
             self._tk_logo_image = tk.PhotoImage(file=str(logo_png))
         except tk.TclError:
-            logging.getLogger("docuvela.desktop").warning(
-                "Could not load DocuVela window logo: %s", logo_png, exc_info=True
+            logging.getLogger("invenlens.desktop").warning(
+                "Could not load InvenLens window logo: %s", logo_png, exc_info=True
             )
         try:
             if os.name == "nt" and logo_ico.is_file():
@@ -336,8 +336,8 @@ class DocuVelaDesktopApp:
             elif self._tk_logo_image is not None:
                 self.root.iconphoto(True, self._tk_logo_image)
         except tk.TclError:
-            logging.getLogger("docuvela.desktop").warning(
-                "Could not set DocuVela window icon.", exc_info=True
+            logging.getLogger("invenlens.desktop").warning(
+                "Could not set InvenLens window icon.", exc_info=True
             )
         self.root.configure(bg=COLORS["window"])
         self.root.resizable(False, False)
@@ -464,7 +464,7 @@ class DocuVelaDesktopApp:
         else:
             logo = ttk.Label(outer, text="DV", style="Logo.TLabel", anchor="center")
         logo.grid(row=0, column=0, rowspan=2, sticky="nw", padx=(0, 11))
-        ttk.Label(outer, text="DocuVela", style="Title.TLabel").grid(
+        ttk.Label(outer, text="InvenLens", style="Title.TLabel").grid(
             row=0, column=1, sticky="sw"
         )
         ttk.Label(
@@ -691,7 +691,7 @@ class DocuVelaDesktopApp:
         footer.columnconfigure(0, weight=1)
         ttk.Label(
             footer,
-            text="Keep this window open while DocuVela is running.",
+            text="Keep this window open while InvenLens is running.",
             style="Hint.TLabel",
         ).grid(row=0, column=0, sticky="w")
         self.unload_models_button = ttk.Button(
@@ -705,7 +705,7 @@ class DocuVelaDesktopApp:
         self.unload_models_button.state(["disabled"])
         self.exit_button = ttk.Button(
             footer,
-            text="Exit DocuVela",
+            text="Exit InvenLens",
             style="Exit.TButton",
             command=self._confirm_exit,
         )
@@ -744,7 +744,7 @@ class DocuVelaDesktopApp:
                 and remembered_is_default_reranker_location
                 else None
             )
-            # Only canonical DocuVela folders and explicitly remembered user choices
+            # Only canonical InvenLens folders and explicitly remembered user choices
             # are considered. No project-adjacent or portable model folders.
             candidates = (model.destination,)
             if found is None:
@@ -838,7 +838,7 @@ class DocuVelaDesktopApp:
             worker = threading.Thread(
                 target=self._download_model_worker,
                 args=(key,),
-                name=f"docuvela-download-{key}",
+                name=f"invenlens-download-{key}",
                 daemon=True,
             )
             self._download_threads[key] = worker
@@ -889,14 +889,14 @@ class DocuVelaDesktopApp:
             try:
                 remember_model_location(key, path)
             except (OSError, ValueError):
-                logging.getLogger("docuvela.desktop").exception(
+                logging.getLogger("invenlens.desktop").exception(
                     "Could not persist the downloaded model location: %s", path
                 )
             self._download_events.put(("complete", key, str(path), path.stat().st_size))
         except DownloadCancelledError as exc:
             self._download_events.put(("cancelled", key, str(exc)))
         except Exception as exc:
-            logging.getLogger("docuvela.desktop").exception(
+            logging.getLogger("invenlens.desktop").exception(
                 "Suggested model download failed: %s", key
             )
             self._download_events.put(("error", key, f"{type(exc).__name__}: {exc}"))
@@ -1087,7 +1087,7 @@ class DocuVelaDesktopApp:
         self._update_download_buttons()
         worker = threading.Thread(
             target=self._post_download_model_initialization_worker,
-            name="docuvela-post-download-model-init",
+            name="invenlens-post-download-model-init",
             daemon=False,
         )
         self._post_download_model_restore_thread = worker
@@ -1114,7 +1114,7 @@ class DocuVelaDesktopApp:
 
         while time.monotonic() < deadline:
             if self.server_finished.is_set():
-                last_error = "The local DocuVela server stopped before model initialization."
+                last_error = "The local InvenLens server stopped before model initialization."
                 break
             try:
                 with urlopen(request, timeout=30) as response:
@@ -1155,7 +1155,7 @@ class DocuVelaDesktopApp:
             self._tk_closing = True
 
     def cancel_downloads(self) -> None:
-        """Cancel the current model downloads without stopping DocuVela."""
+        """Cancel the current model downloads without stopping InvenLens."""
         if not self._download_active:
             return
         self._cancel_model_downloads()
@@ -1211,8 +1211,8 @@ class DocuVelaDesktopApp:
             self.server.run()
         except BaseException as exc:  # Keep the controller alive to show the failure.
             self.server_error = exc
-            logging.getLogger("docuvela.desktop").exception(
-                "The local DocuVela server stopped with an exception."
+            logging.getLogger("invenlens.desktop").exception(
+                "The local InvenLens server stopped with an exception."
             )
         finally:
             self.server_finished.set()
@@ -1257,7 +1257,7 @@ class DocuVelaDesktopApp:
             self._set_status(
                 "Server running",
                 COLORS["success"],
-                "The browser stays closed. Select Open Chat when you want to use DocuVela.",
+                "The browser stays closed. Select Open Chat when you want to use InvenLens.",
             )
         elif self.server_finished.is_set() or not self.server_thread.is_alive():
             self.open_chat_button.state(["disabled"])
@@ -1274,15 +1274,15 @@ class DocuVelaDesktopApp:
                     else "The server stopped before it reported that it was ready."
                 )
                 self.messagebox.showerror(
-                    "DocuVela startup failed",
-                    f"DocuVela could not start the local server.\n\n{message}\n\nOpen the application data folder for logs.",
+                    "InvenLens startup failed",
+                    f"InvenLens could not start the local server.\n\n{message}\n\nOpen the application data folder for logs.",
                     parent=self.root,
                 )
         else:
             self._set_status(
                 "Starting local server…",
                 COLORS["warning"],
-                "The browser remains closed while DocuVela initializes.",
+                "The browser remains closed while InvenLens initializes.",
             )
 
         if not self.exit_requested:
@@ -1323,7 +1323,7 @@ class DocuVelaDesktopApp:
             self.root.clipboard_append(value)
             self.copy_feedback_var.set(f"Copied {item_description} to clipboard.")
         except self.tk.TclError as exc:
-            logging.getLogger("docuvela.desktop").warning(
+            logging.getLogger("invenlens.desktop").warning(
                 "Could not copy %s to the clipboard: %s", item_description, exc
             )
             self.copy_feedback_var.set(f"Could not copy {item_description}.")
@@ -1382,7 +1382,7 @@ class DocuVelaDesktopApp:
         self.unload_models_status_label.configure(foreground=COLORS["warning"])
         self._unload_models_thread = threading.Thread(
             target=self._unload_all_models_worker,
-            name="docuvela-unload-all",
+            name="invenlens-unload-all",
             daemon=True,
         )
         try:
@@ -1395,7 +1395,7 @@ class DocuVelaDesktopApp:
                 f"Could not start model cleanup: {type(exc).__name__}: {exc}"
             )
             self.unload_models_status_label.configure(foreground=COLORS["danger"])
-            logging.getLogger("docuvela.desktop").exception(
+            logging.getLogger("invenlens.desktop").exception(
                 "Could not start the Unload models worker."
             )
 
@@ -1418,7 +1418,7 @@ class DocuVelaDesktopApp:
                 )
                 self._download_events.put((
                     "models_unload_error", None,
-                    detail or "DocuVela could not unload all models.",
+                    detail or "InvenLens could not unload all models.",
                 ))
                 return
             message = str(payload.get("message") or (
@@ -1435,10 +1435,10 @@ class DocuVelaDesktopApp:
         except (URLError, TimeoutError, OSError, json.JSONDecodeError) as exc:
             self._download_events.put((
                 "models_unload_error", None,
-                f"Could not contact the local DocuVela server: {type(exc).__name__}: {exc}",
+                f"Could not contact the local InvenLens server: {type(exc).__name__}: {exc}",
             ))
         except Exception as exc:
-            logging.getLogger("docuvela.desktop").exception(
+            logging.getLogger("invenlens.desktop").exception(
                 "Unexpected failure in the Unload models action."
             )
             self._download_events.put((
@@ -1447,7 +1447,7 @@ class DocuVelaDesktopApp:
             ))
 
     def open_data_folder(self) -> None:
-        """Open the persistent %LOCALAPPDATA%\\DocuVela folder in Explorer."""
+        """Open the persistent %LOCALAPPDATA%\\InvenLens folder in Explorer."""
         try:
             self.data_directory.mkdir(parents=True, exist_ok=True)
             if os.name == "nt":
@@ -1470,10 +1470,10 @@ class DocuVelaDesktopApp:
             if self._download_active else ""
         )
         confirmed = self.messagebox.askyesno(
-            "Exit DocuVela?",
+            "Exit InvenLens?",
             (
-                "Exit DocuVela and stop the local server?\n\n"
-                "Active work will be asked to stop. DocuVela will then unload "
+                "Exit InvenLens and stop the local server?\n\n"
+                "Active work will be asked to stop. InvenLens will then unload "
                 "the chat model, embedding model and reranker before closing."
                 f"{download_note}\n\n"
                 "This can take a little while if a model is currently loading "
@@ -1506,7 +1506,7 @@ class DocuVelaDesktopApp:
 
 def main() -> None:
     """Initialize persistent paths and run the desktop controller."""
-    parser = argparse.ArgumentParser(description="Run the local DocuVela application.")
+    parser = argparse.ArgumentParser(description="Run the local InvenLens application.")
     parser.add_argument("--host", default=HOST, help=f"Bind address (default: {HOST})")
     parser.add_argument("--port", type=int, default=PORT, help=f"Port (default: {PORT})")
     args = parser.parse_args()
@@ -1518,17 +1518,17 @@ def main() -> None:
     url = f"http://{args.host}:{args.port}"
     helper_url = f"http://127.0.0.1:{args.port}"
     write_import_helper_base_url(helper_state_root(), helper_url)
-    print(f"Starting local DocuVela at {url}")
+    print(f"Starting local InvenLens at {url}")
     print(f"Runtime logs: {APP_DATA_DIR / 'logs'}")
     print(f"Runtime temporary files: {runtime_temp_dir}")
     print("The browser will open only after Open Chat is clicked in the control window.")
 
     try:
-        desktop_app = DocuVelaDesktopApp(host=args.host, port=args.port)
+        desktop_app = InvenLensDesktopApp(host=args.host, port=args.port)
         desktop_app.start()
     except Exception:
-        logging.getLogger("docuvela.desktop").exception(
-            "DocuVela desktop controller failed to start."
+        logging.getLogger("invenlens.desktop").exception(
+            "InvenLens desktop controller failed to start."
         )
         raise
     finally:

@@ -29,10 +29,12 @@ async function initialize() {
         `/api/status?session_id=${encodeURIComponent(sessionId)}`
       );
       const status = await readApiJson(response, `Status request failed (${response.status}).`);
-      // Do not poll the native file-manager inbox until the backend has
-      // answered its first status request successfully. This avoids recording
-      // the normal server-start connection gap as a Knowledge warning.
-      if (!nativeInboxPollingStarted) {
+      // The HTTP server responds before the chat, embedder and reranker finish
+      // their initial restore. Wait for the backend's terminal readiness flag,
+      // not a guessed delay, before starting the optional native import inbox.
+      // A browser opened later receives the same completed flag and starts
+      // polling immediately on its first successful status response.
+      if (!nativeInboxPollingStarted && status.startup_models_ready === true) {
         startNativeImportInboxPolling();
         nativeInboxPollingStarted = true;
       }
@@ -276,6 +278,6 @@ if (systemPromptInput) {
 }
 resetSystemPromptButton?.addEventListener('click', resetSystemPromptToTemplate);
 
-// Native file-manager inbox polling starts after initialize() receives the
-// first successful backend status response.
+// Native file-manager inbox polling starts after the backend reports that
+// initial chat/embedder/reranker restoration has reached a terminal state.
 initialize();

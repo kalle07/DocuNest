@@ -8,7 +8,7 @@ from .knowledge_common import (
     PARSER_VERSION, CHUNKER_VERSION, DEFAULT_PARSER_CONFIG,
     KnowledgeJobCancelled, KnowledgeRetrievalCancelled, PARSER_BOOLEAN_OPTIONS,
     _normalise_parser_config, _now, _stable_document_id, _sha256_file,
-    _iter_chunks, _chunks, _normalise_vector,
+    _iter_chunks, _count_chunks, _chunks, _normalise_vector,
 )
 from .knowledge_store import KnowledgeStore
 from .knowledge_service import KnowledgeService
@@ -21,5 +21,5 @@ __all__ = [
     "MAX_SNIPPET_SIZE", "ANN_INDEX_MIN_ROWS", "ANN_INDEX_MAX_PARTITIONS", "PARSER_VERSION",
     "CHUNKER_VERSION", "DEFAULT_PARSER_CONFIG", "PARSER_BOOLEAN_OPTIONS",
     "_normalise_parser_config", "_now", "_stable_document_id", "_sha256_file",
-    "_iter_chunks", "_chunks", "_normalise_vector",
+    "_iter_chunks", "_count_chunks", "_chunks", "_normalise_vector",
 ]

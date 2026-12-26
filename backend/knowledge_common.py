@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+from bisect import bisect_left, bisect_right
+from collections.abc import Iterator
 from datetime import datetime, timezone
 import hashlib
 import json
 from pathlib import Path
+import re
 import uuid
 from typing import Any
 
@@ -25,7 +28,7 @@ MAX_SNIPPET_SIZE = 5000
 ANN_INDEX_MIN_ROWS = 1024
 ANN_INDEX_MAX_PARTITIONS = 256
 PARSER_VERSION = "pdf-converter-integrated-v1"
-CHUNKER_VERSION = f"char-window-{DEFAULT_CHUNK_SIZE}-overlap-{DEFAULT_OVERLAP}-v1"
+CHUNKER_VERSION = f"sentence-window-{DEFAULT_CHUNK_SIZE}-word-overlap-{DEFAULT_OVERLAP}-v2"
 DEFAULT_PARSER_CONFIG = {
     "save_images": False,
     "save_drawings": False,
@@ -121,15 +124,114 @@ def _sha256_file_cancellable(path: Path, cancel_event: Any | None = None) -> str
     return digest.hexdigest()
 
 
-def _iter_chunks(text: str, size: int = DEFAULT_CHUNK_SIZE, overlap: int = DEFAULT_OVERLAP):
-    """Yield the add-on's original character-window chunks without a full list."""
+_SENTENCE_END_RE = re.compile(
+    r"[.!?…]+[\"'’”»)\]}]*(?=\s|$)|[。！？]+[\"'’”»)\]}]*(?=\s|$)"
+)
+_PARAGRAPH_END_RE = re.compile(r"\n[\t ]*\n+")
+_NON_TERMINAL_ABBREVIATIONS = {
+    "approx", "bzw", "ca", "capt", "d.h", "dept", "dr", "e.g", "etc", "fig",
+    "gen", "ggf", "hon", "i.e", "inc", "inkl", "jr", "ltd", "mio", "mr",
+    "mrs", "ms", "no", "nr", "prof", "rev", "sen", "sr", "st", "str",
+    "u.s", "vs", "z.b",
+}
+
+
+def _sentence_boundary_positions(text: str) -> list[int]:
+    """Return likely sentence/paragraph ends without splitting common abbreviations."""
+    positions: set[int] = set()
+    for match in _SENTENCE_END_RE.finditer(text):
+        punctuation = match.group(0)
+        if punctuation.startswith("."):
+            prefix = text[max(0, match.start() - 24):match.start()]
+            token_match = re.search(r"([A-Za-z](?:[A-Za-z.]*)?)$", prefix)
+            if token_match:
+                token = token_match.group(1).rstrip(".").casefold()
+                if token in _NON_TERMINAL_ABBREVIATIONS:
+                    continue
+                # Avoid treating a single-letter name initial as a sentence end.
+                next_text = text[match.end():].lstrip()
+                if len(token) == 1 and next_text[:1].isupper():
+                    continue
+        positions.add(match.end())
+    positions.update(match.end() for match in _PARAGRAPH_END_RE.finditer(text))
+    return sorted(position for position in positions if position > 0)
+
+
+def _nearest_boundary(positions: list[int], target: int, low: int, high: int) -> int | None:
+    """Choose the closest boundary in an inclusive range, preferring the earlier tie."""
+    first = bisect_left(positions, low)
+    last = bisect_right(positions, high)
+    if first >= last:
+        return None
+    return min(positions[first:last], key=lambda position: (abs(position - target), position))
+
+
+def _word_aligned_overlap_start(
+    text: str, end: int, start: int, overlap: int,
+) -> int:
+    """Move the next chunk start to a nearby whitespace-delimited word boundary."""
+    if overlap == 0:
+        return end
+    target = end - overlap
+    tolerance = overlap // 10
+    low = max(start + 1, target - tolerance)
+    high = min(end, target + tolerance)
+    candidates = [
+        position for position in range(max(1, low), min(len(text), high) + 1)
+        if text[position - 1].isspace() != (position < len(text) and text[position].isspace())
+    ]
+    if not candidates:
+        return target
+    return min(candidates, key=lambda position: (abs(position - target), position))
+
+
+def _iter_chunks(
+    text: str, size: int = DEFAULT_CHUNK_SIZE, overlap: int = DEFAULT_OVERLAP,
+) -> Iterator[tuple[int, str]]:
+    """Yield sentence-aware character chunks with word-aligned overlap."""
     if size < 1 or overlap < 0 or overlap >= size:
         raise ValueError("Chunk size must be positive and overlap must be smaller than chunk size.")
-    step = size - overlap
-    # Preserve the original add-on's exact chunk boundaries, including any
-    # leading/trailing whitespace in the source TXT.
-    for start in range(0, len(text), step):
-        yield start, text[start:start + size]
+    if not text:
+        return
+
+    sentence_ends = _sentence_boundary_positions(text)
+    length = len(text)
+    tolerance = size // 10
+    max_last_chunk = size + (size * 30 // 100)
+    start = 0
+
+    while start < length:
+        remaining = length - start
+        # When only one final chunk remains, allow it to grow by up to 30%
+        # instead of creating a tiny trailing chunk.
+        if remaining <= max_last_chunk:
+            yield start, text[start:]
+            break
+
+        target_end = start + size
+        low = start + size - tolerance
+        high = min(length, target_end + tolerance)
+        end = _nearest_boundary(sentence_ends, target_end, low, high)
+        if end is None or end - start <= overlap:
+            # No safe sentence boundary was found in the allowed range.
+            end = min(target_end, length)
+
+        next_start = _word_aligned_overlap_start(text, end, start, overlap)
+        if next_start <= start:
+            # Very large overlaps plus a short sentence can otherwise prevent
+            # forward progress. The hard character window is the safe fallback.
+            end = min(target_end, length)
+            next_start = end - overlap
+            if next_start <= start:
+                next_start = start + 1
+
+        yield start, text[start:end]
+        start = next_start
+
+
+def _count_chunks(text: str, size: int = DEFAULT_CHUNK_SIZE, overlap: int = DEFAULT_OVERLAP) -> int:
+    """Count chunks using the exact same boundary decisions as indexing."""
+    return sum(1 for _ in _iter_chunks(text, size, overlap))
 
 
 def _chunks(text: str, size: int = DEFAULT_CHUNK_SIZE, overlap: int = DEFAULT_OVERLAP) -> list[str]:
@@ -175,6 +277,6 @@ __all__ = [
     "PARSER_VERSION", "CHUNKER_VERSION", "DEFAULT_PARSER_CONFIG",
     "KnowledgeJobCancelled", "KnowledgeRetrievalCancelled", "KnowledgeDuplicateFilenameError",
     "PARSER_BOOLEAN_OPTIONS", "_normalise_parser_config", "_now",
-    "_stable_document_id", "_sha256_file", "_iter_chunks", "_chunks",
+    "_stable_document_id", "_sha256_file", "_iter_chunks", "_count_chunks", "_chunks",
     "_normalise_vector",
 ]

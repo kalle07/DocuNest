@@ -54,7 +54,8 @@ class KnowledgeStoreDatabase:
             id TEXT PRIMARY KEY,
             model_name TEXT NOT NULL,
             model_path TEXT NOT NULL,
-            file_sha256 TEXT NOT NULL,
+            file_fingerprint TEXT NOT NULL DEFAULT '',
+            file_size INTEGER NOT NULL DEFAULT 0,
             config_sha256 TEXT NOT NULL,
             config_json TEXT NOT NULL,
             metadata_json TEXT NOT NULL DEFAULT '{}',
@@ -233,6 +234,31 @@ class KnowledgeStoreDatabase:
         """
         with self._lock, self._connection() as connection:
             connection.executescript(schema)
+            embedder_columns = {
+                row["name"] for row in connection.execute("PRAGMA table_info(embedders)").fetchall()
+            }
+            # Full-file model hashes are no longer part of embedder identity.
+            # Remove the obsolete column from existing registries; model IDs,
+            # library links and vector databases remain unchanged. Legacy rows
+            # acquire a prefix fingerprint when the model is next inspected.
+            for obsolete_column in ("file_sha256", "legacy_file_sha256"):
+                if obsolete_column in embedder_columns:
+                    connection.execute(
+                        f"ALTER TABLE embedders DROP COLUMN {obsolete_column}"
+                    )
+                    embedder_columns.remove(obsolete_column)
+            if "file_fingerprint" not in embedder_columns:
+                connection.execute(
+                    "ALTER TABLE embedders ADD COLUMN file_fingerprint TEXT NOT NULL DEFAULT ''"
+                )
+            if "file_size" not in embedder_columns:
+                connection.execute(
+                    "ALTER TABLE embedders ADD COLUMN file_size INTEGER NOT NULL DEFAULT 0"
+                )
+            connection.execute(
+                "CREATE INDEX IF NOT EXISTS idx_embedders_fingerprint_config "
+                "ON embedders(file_fingerprint,file_size,config_sha256)"
+            )
             self._migrate_legacy_chunk_defaults(connection)
             # Plagiarism comparison is a per-chat/topic retrieval-context option.
             # Keep additive compatibility columns in both authoritative context

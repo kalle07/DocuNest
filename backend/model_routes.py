@@ -198,7 +198,7 @@ def status(request: Request, session_id: str = "default") -> dict[str, Any]:
     if startup_finished is not None:
         startup_models_ready = bool(startup_finished.is_set())
     else:
-        startup_thread = getattr(request.app.state, "knowledge_model_startup_thread", None)
+        startup_thread = getattr(request.app.state, "default_model_startup_thread", None)
         startup_models_ready = startup_thread is None or not startup_thread.is_alive()
     startup_restore_status = dict(
         getattr(request.app.state, "startup_model_restore_status", {}) or {}
@@ -407,15 +407,17 @@ def _recalculate_placement_for_selected_context(
     load, a lower context recommendation may become the new comparison point.
     A manual increase above that point first reuses compatible measured
     allocations from the previous successful load. If those measurements are
-    unavailable, it reruns the GGUF-size + KV estimate. The effective layer
-    placement is calculated before the current model is unloaded and the new
-    context is loaded.
+    unavailable, it reruns the GGUF-size + KV estimate. A placement field that
+    differs from the previous/default suggestion is treated as a manual override
+    and is never replaced by the automatic recalculation.
     """
     defaults = model_info.get("defaults") if isinstance(model_info.get("defaults"), dict) else {}
     initial_context = int(defaults.get("n_ctx") or min(16_384, int(model_info["training_context_length"])))
     threshold_context = initial_context
 
     previous_report = getattr(application.state, "model_load_report", None)
+    same_model = False
+    placement_baseline: dict[str, Any] = defaults
     if isinstance(previous_report, dict):
         previous_path = previous_report.get("model_path")
         if previous_path:
@@ -427,6 +429,23 @@ def _recalculate_placement_for_selected_context(
                 recommendation = previous_report.get("recommended_settings")
                 if isinstance(recommendation, dict) and recommendation.get("n_ctx") is not None:
                     threshold_context = min(threshold_context, int(recommendation["n_ctx"]))
+                previous_settings = previous_report.get("current_settings")
+                if isinstance(previous_settings, dict):
+                    placement_baseline = previous_settings
+
+    def was_manually_changed(key: str) -> bool:
+        """Preserve a placement field changed from the last/default suggestion."""
+        if key not in placement_baseline or key not in runtime_settings:
+            return False
+        try:
+            if key == "cpu_moe":
+                return bool(runtime_settings[key]) != bool(placement_baseline[key])
+            return int(runtime_settings[key]) != int(placement_baseline[key])
+        except (TypeError, ValueError):
+            return runtime_settings.get(key) != placement_baseline.get(key)
+
+    manual_n_gpu_layers = was_manually_changed("n_gpu_layers")
+    manual_n_cpu_moe = was_manually_changed("n_cpu_moe")
 
     selected_context = int(runtime_settings["n_ctx"])
     if selected_context <= threshold_context:
@@ -439,9 +458,25 @@ def _recalculate_placement_for_selected_context(
         runtime_settings=runtime_settings,
     )
     if measured_settings is not None:
-        runtime_settings["n_gpu_layers"] = int(measured_settings.get("n_gpu_layers", runtime_settings["n_gpu_layers"]))
-        runtime_settings["n_cpu_moe"] = int(measured_settings.get("n_cpu_moe", runtime_settings["n_cpu_moe"]))
-        return measured_reason or "Recalculated layer placement using the previous measured VRAM profile."
+        adjusted_fields: list[str] = []
+        preserved_fields: list[str] = []
+        for key, manually_changed in (
+            ("n_gpu_layers", manual_n_gpu_layers),
+            ("n_cpu_moe", manual_n_cpu_moe),
+        ):
+            if manually_changed:
+                preserved_fields.append(f"{key.upper()}={runtime_settings[key]}")
+                continue
+            suggested_value = measured_settings.get(key)
+            if suggested_value is not None:
+                runtime_settings[key] = int(suggested_value)
+                adjusted_fields.append(f"{key.upper()}={runtime_settings[key]}")
+        reason = measured_reason or "Recalculated layer placement using the previous measured VRAM profile."
+        if adjusted_fields:
+            reason += " Applied measured values: " + ", ".join(adjusted_fields) + "."
+        if preserved_fields:
+            reason += " Preserved manually edited values: " + ", ".join(preserved_fields) + "."
+        return reason
 
     estimate = estimate_placement_for_context(
         model_info,
@@ -466,12 +501,17 @@ def _recalculate_placement_for_selected_context(
                 maximum_moe_layers,
                 max(current_cpu_layers, estimated_cpu_layers),
             )
-            if target_cpu_layers > current_cpu_layers:
+            if target_cpu_layers > current_cpu_layers and not manual_n_cpu_moe:
                 runtime_settings["n_cpu_moe"] = target_cpu_layers
                 adjustment_parts.append(
                     f"MoE: increased N_CPU_MOE from {current_cpu_layers} "
                     f"to {target_cpu_layers}; N_GPU_LAYERS remains "
                     f"{runtime_settings['n_gpu_layers']}."
+                )
+            elif manual_n_cpu_moe:
+                adjustment_parts.append(
+                    f"MoE: preserved manually edited N_CPU_MOE={current_cpu_layers}; "
+                    "the GGUF estimate would suggest a larger CPU offload."
                 )
             else:
                 adjustment_parts.append(
@@ -491,11 +531,16 @@ def _recalculate_placement_for_selected_context(
                 if selected_gpu_layers < 0
                 else min(selected_gpu_layers, estimated_gpu_layers)
             )
-            if target_gpu_layers != selected_gpu_layers:
+            if target_gpu_layers != selected_gpu_layers and not manual_n_gpu_layers:
                 runtime_settings["n_gpu_layers"] = target_gpu_layers
                 adjustment_parts.append(
                     f"Dense: reduced N_GPU_LAYERS from {selected_gpu_layers} "
                     f"to {target_gpu_layers} to make room for the larger KV cache."
+                )
+            elif manual_n_gpu_layers:
+                adjustment_parts.append(
+                    f"Dense: preserved manually edited N_GPU_LAYERS={selected_gpu_layers}; "
+                    "the GGUF estimate would suggest fewer GPU layers."
                 )
             else:
                 adjustment_parts.append(
@@ -825,7 +870,7 @@ def unload_all_models_endpoint(request: Request) -> dict[str, Any]:
     try:
         # Startup restoration may be loading any of the three native models.
         # Let that one-time process finish before taking the lifecycle locks.
-        startup_thread = getattr(application.state, "knowledge_model_startup_thread", None)
+        startup_thread = getattr(application.state, "default_model_startup_thread", None)
         if startup_thread is not None and startup_thread is not threading.current_thread():
             startup_thread.join()
 
@@ -1044,7 +1089,7 @@ def initialize_downloaded_default_models_endpoint(request: Request) -> dict[str,
 
     # Do not race the original startup pass. It may have observed missing
     # files; wait for it to finish, then perform a fresh pass against disk.
-    startup_thread = getattr(application.state, "knowledge_model_startup_thread", None)
+    startup_thread = getattr(application.state, "default_model_startup_thread", None)
     if startup_thread is not None and startup_thread is not threading.current_thread():
         startup_thread.join()
 
@@ -1063,7 +1108,7 @@ def initialize_downloaded_default_models_endpoint(request: Request) -> dict[str,
 
     with bulk_lock, restore_lock:
         try:
-            knowledge_status = model_runtime._restore_knowledge_models_on_startup(
+            knowledge_status = model_runtime._restore_default_models_on_startup(
                 application, knowledge_service
             )
         except Exception as exc:

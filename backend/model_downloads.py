@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import hashlib
 import os
 from pathlib import Path
 import threading
@@ -11,6 +12,15 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 from .model_paths import KNOWLEDGE_MODELS_DIR, LLM_MODELS_DIR
+
+
+# Full-file checksums are used only to verify these three downloads. Normal
+# model startup and identity checks read only the first 100 KiB.
+TRUSTED_DEFAULT_MODEL_SHA256_BY_FILENAME: dict[str, str] = {
+    "lfm3-1.7b-q8_0.gguf": "8f6b24182258205e9e01e21f1f24a1f208c1e8115578825d202ce39976af20b6",
+    "bge-m3.f16.gguf": "a8d0847ea726e827a3318974f04b2895f5b59481bf6441357a21f38425d0ceff",
+    "bge-reranker-v2-m3-fp16.gguf": "5df93be121c09c43432102ad2b9569d369ccb85c209ca7583e8ccd28f0e41b88",
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -143,6 +153,7 @@ def download_suggested_model(
             total_bytes = model.estimated_size_bytes
 
         downloaded = 0
+        full_digest = hashlib.sha256()
         if progress_callback is not None:
             progress_callback(downloaded, total_bytes)
 
@@ -159,6 +170,7 @@ def download_suggested_model(
                 if not chunk:
                     break
                 output.write(chunk)
+                full_digest.update(chunk)
                 downloaded += len(chunk)
                 if progress_callback is not None:
                     progress_callback(downloaded, total_bytes)
@@ -183,6 +195,21 @@ def download_suggested_model(
                 raise RuntimeError(
                     f"The downloaded file is not a valid GGUF file: {model.filename}"
                 )
+
+        expected_sha256 = TRUSTED_DEFAULT_MODEL_SHA256_BY_FILENAME.get(
+            model.filename.casefold()
+        )
+        actual_sha256 = full_digest.hexdigest()
+        if expected_sha256 is None:
+            raise RuntimeError(
+                f"No trusted full-file SHA-256 is configured for default model {model.filename}."
+            )
+        if actual_sha256 != expected_sha256:
+            raise RuntimeError(
+                f"Full SHA-256 verification failed for {model.filename}. "
+                f"Expected {expected_sha256}, received {actual_sha256}. "
+                "The incomplete or modified file was not installed."
+            )
 
         if cancel_event.is_set():
             raise DownloadCancelledError("Download cancelled before saving the model.")

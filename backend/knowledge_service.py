@@ -49,6 +49,7 @@ class KnowledgeService(
         self.reranker: Any = None
         self.reranker_path: str | None = None
         self.reranker_name: str | None = None
+        self.reranker_identity: str | None = None
         self._knowledge_model_name_cache: dict[str, str] = {}
         self.reranker_gpu_layers: int | None = None
         self.reranker_requested_gpu_layers: int | None = None
@@ -112,7 +113,7 @@ class KnowledgeService(
         operation_commit: Callable[[Callable[[], None]], bool] | None = None,
         operation_progress: Callable[[dict[str, Any]], None] | None = None,
     ) -> dict[str, Any]:
-        """Register a GGUF by its verified content SHA-256 and embedding configuration."""
+        """Register a GGUF by its 100 KiB fingerprint, size and embedding configuration."""
         if not self.registry_enabled:
             raise RuntimeError("The embedder registry is available only on the application-managed store.")
         if callable(operation_check):
@@ -121,9 +122,8 @@ class KnowledgeService(
         if not resolved_path.is_file() or resolved_path.suffix.casefold() != ".gguf":
             raise ValueError("The embedder must be an existing GGUF file.")
 
-        # Register by verified content SHA-256 + vector-affecting configuration,
-        # never by filename alone. Two different GGUF files can share a name;
-        # they must not share an embedding database.
+        # Register by the first-100-KiB SHA-256, total file size and
+        # vector-affecting configuration, never by filename alone.
         record = build_embedder_identity(
             resolved_path,
             embedding_config=embedding_config,

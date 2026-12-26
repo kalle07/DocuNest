@@ -175,16 +175,15 @@ def _load_model_in_background(
     try:
         _check_model_operation(application, operation_id)
         application.state.load_status = "loading"
-        application.state.load_phase = "verifying_model_file"
+        application.state.load_phase = "fingerprinting_model_file"
         _set_model_operation_phase(
-            application, operation_id, "verifying_model_file",
-            message="Checking the model SHA-256 (cached when the file metadata is unchanged).",
+            application, operation_id, "fingerprinting_model_file",
+            message="Fingerprinting the first 100 KiB of the GGUF and recording its total file size.",
         )
-        from .model_file_hashes import get_model_file_sha256
+        from .model_fingerprint import get_model_fingerprint
 
-        # Verify before unloading a currently working model. The hash cache
-        # avoids rereading large GGUFs unless their filesystem identity changes.
-        get_model_file_sha256(
+        # Read only the first 100 KiB before unloading a currently working model.
+        model_fingerprint = get_model_fingerprint(
             model_path,
             cancel_check=lambda: _check_model_operation(application, operation_id),
         )
@@ -198,10 +197,7 @@ def _load_model_in_background(
                 may_begin_close = registry.set_phase_if_not_cancelled(
                     operation_id,
                     "unloading_previous_model",
-                    message=(
-                        "Closing the current model before replacement. Stop remains available, "
-                        "but native close must finish before the replacement can be skipped."
-                    ),
+                    clear_message=True,
                 )
                 if not may_begin_close:
                     raise OperationCancelledError(
@@ -283,6 +279,8 @@ def _load_model_in_background(
         # It is not a llama.cpp constructor argument and does not change the
         # user's selected context for this load.
         diagnostic_settings = dict(runtime_settings)
+        diagnostic_settings["model_fingerprint"] = model_fingerprint.prefix_sha256
+        diagnostic_settings["model_file_size"] = model_fingerprint.file_size
         model = load_model_with_optional_mtp(
             model_kwargs,
             enable_speculative_mtp=bool(runtime_settings['enable_speculative_mtp']),
@@ -291,6 +289,7 @@ def _load_model_in_background(
             runtime_settings=diagnostic_settings,
             analysis_callback=publish_load_report,
             mtp_status_callback=publish_mtp_runtime_result,
+            model_info=model_info,
         )
         # Do not publish a model after a Stop requested during native loading.
         _check_model_operation(application, operation_id)
@@ -815,10 +814,6 @@ def _restore_default_chat_model_on_startup(application: FastAPI) -> dict[str, An
             "model_path": getattr(application.state, "model_path", None),
         }
 
-    from .model_file_hashes import get_model_file_sha256
-
-    print(f"Verifying default chat model SHA-256: {model_path}")
-    get_model_file_sha256(model_path)
     print(f"Inspecting default chat model metadata: {model_path}")
     model_info = inspect_gguf_model(str(model_path))
     defaults = model_info.get("defaults")
@@ -870,7 +865,7 @@ def _restore_default_chat_model_on_startup(application: FastAPI) -> dict[str, An
     return {"status": "loaded", "model_path": str(model_path)}
 
 
-def _restore_knowledge_models_on_startup(
+def _restore_default_models_on_startup(
     application: FastAPI, knowledge_service: Any,
 ) -> dict[str, dict[str, Any]]:
     """Load the default chat model first, then restore Knowledge models serially."""

@@ -307,15 +307,27 @@ class OperationRegistry:
             return True
 
     def set_phase_if_not_cancelled(
-        self, operation_id: str, phase: str, *, message: str = ""
+        self,
+        operation_id: str,
+        phase: str,
+        *,
+        message: str = "",
+        clear_message: bool = False,
     ) -> bool:
-        """Claim a safe-point boundary only when cancellation has not won yet."""
+        """Claim a safe-point boundary only when cancellation has not won yet.
+
+        ``clear_message`` removes any previous user-facing status without
+        creating a new status event. This is useful for internal transitions
+        that should not be surfaced as a separate user notification.
+        """
         with self._lock:
             operation = self._get_locked(operation_id)
             if operation.terminal or self._cancellation_was_requested(operation):
                 return False
             operation.phase = str(phase).strip()[:80] or "running"
-            if message:
+            if clear_message:
+                operation.message = ""
+            elif message:
                 operation.message = str(message)[:500]
             operation.updated_at = _utc_now()
             if message:

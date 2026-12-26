@@ -8,7 +8,7 @@ import re
 from pathlib import Path
 from typing import Any, Callable
 
-from .model_file_hashes import get_model_file_sha256
+from .model_fingerprint import get_model_fingerprint
 
 MAX_KNOWLEDGE_MODEL_DISPLAY_NAME_LENGTH = 30
 # Keep the existing public name as an alias for callers that import it.
@@ -108,11 +108,10 @@ def build_embedder_identity(
     cancel_check: Any = None,
     progress_callback: Callable[[dict[str, Any]], None] | None = None,
 ) -> dict[str, Any]:
-    """Build a content- and configuration-addressed embedder record.
+    """Build an embedder record from the 100 KiB file fingerprint and config.
 
-    SHA-256 is calculated once for a new or changed file and reused from the
-    persistent model-file cache while its filesystem identity and timestamps
-    remain unchanged. The resulting content hash is the embedder's identity.
+    File size is stored separately and participates in the identity. Model
+    files are never fully hashed during registration or loading.
     """
     path = Path(model_path).expanduser().resolve(strict=True)
     if not path.is_file() or path.suffix.casefold() != ".gguf":
@@ -121,9 +120,7 @@ def build_embedder_identity(
     if callable(cancel_check):
         cancel_check()
     config = normalize_embedding_config(embedding_config)
-    file_sha256 = get_model_file_sha256(
-        path, cancel_check=cancel_check, progress_callback=progress_callback,
-    )
+    fingerprint = get_model_fingerprint(path, cancel_check=cancel_check)
     if callable(progress_callback):
         progress_callback({"stage": "metadata_start", "percent": 0.0})
     metadata = model_metadata or inspect_embedder_metadata(
@@ -142,7 +139,8 @@ def build_embedder_identity(
     config_json = json.dumps(config, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     config_sha256 = hashlib.sha256(config_json.encode("utf-8")).hexdigest()
     identity = hashlib.sha256(
-        f"sha256:{file_sha256}:{config_sha256}".encode("utf-8")
+        f"prefix-sha256:{fingerprint.prefix_sha256}:"
+        f"file-size:{fingerprint.file_size}:config:{config_sha256}".encode("utf-8")
     ).hexdigest()
     slug = re.sub(r"[^a-zA-Z0-9._-]+", "-", model_name).strip(".-_").lower()[:64] or "embedder"
     dimension = metadata.get("embedding_length")
@@ -157,7 +155,8 @@ def build_embedder_identity(
         "id": identity,
         "model_name": model_name,
         "model_path": str(path),
-        "file_sha256": file_sha256,
+        "file_fingerprint": fingerprint.prefix_sha256,
+        "file_size": fingerprint.file_size,
         "config_sha256": config_sha256,
         "config_json": config_json,
         "config": config,

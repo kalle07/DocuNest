@@ -19,7 +19,7 @@ from .embedder_registry import (
 )
 from .operations import OperationCancelledError
 from .model_paths import KNOWLEDGE_MODELS_DIR, find_model_file
-from .model_file_hashes import get_model_file_sha256
+from .model_fingerprint import get_model_fingerprint
 from .model_load_profiles import (
     build_embedder_load_options,
     build_reranker_load_options,
@@ -149,11 +149,11 @@ class KnowledgeModelMixin:
 
     @staticmethod
     def _model_identity(path: str) -> str:
-        """Return the legacy fallback key when no loaded SHA identity is available.
+        """Return a filename fallback when no loaded fingerprint is available.
 
-        Normal model loads set ``embedder_identity`` to the verified content SHA-256.
-        This filename fallback is retained for old in-memory/test fixtures that
-        publish an embedder without passing through the model loader.
+        Normal model loads set ``embedder_identity`` to the file-size + prefix
+        fingerprint identity. This fallback is for test fixtures that publish an
+        embedder without passing through the model loader.
         """
         return Path(path).expanduser().name.casefold()
 
@@ -236,7 +236,7 @@ class KnowledgeModelMixin:
         """Load exactly one registered embedder with cooperative cancellation."""
         self._check_operation(operation_check)
         resolved_model_path = Path(path).expanduser().resolve(strict=True)
-        actual_file_sha256 = get_model_file_sha256(
+        actual_fingerprint = get_model_fingerprint(
             resolved_model_path, cancel_check=operation_check,
         )
         if getattr(self, "registry_enabled", False):
@@ -246,11 +246,26 @@ class KnowledgeModelMixin:
                     raise KeyError("Registered embedder was not found during model activation.")
                 if resolved_model_path != Path(registration["model_path"]).expanduser().resolve():
                     raise ValueError("The requested model path does not match the registered embedder.")
-                if str(registration.get("file_sha256") or "").casefold() != actual_file_sha256:
+                registered_fingerprint = str(registration.get("file_fingerprint") or "").casefold()
+                registered_size = int(registration.get("file_size") or 0)
+                if not registered_fingerprint:
+                    # Upgrade a pre-fingerprint registration in place. Keep its
+                    # ID and database name so existing libraries and vectors remain paired.
+                    registration = self.store.update_embedder_file_identity(
+                        registered_embedder_id,
+                        actual_fingerprint.prefix_sha256,
+                        actual_fingerprint.file_size,
+                    ) or registration
+                    registered_fingerprint = actual_fingerprint.prefix_sha256
+                    registered_size = actual_fingerprint.file_size
+                if (
+                    registered_fingerprint != actual_fingerprint.prefix_sha256
+                    or registered_size != actual_fingerprint.file_size
+                ):
                     raise ValueError(
-                        "The embedder file content has changed since this library was registered. "
+                        "The embedder file fingerprint or size has changed since this library was registered. "
                         "Register the current GGUF and create a new library to avoid mixing vectors "
-                        "from different model weights."
+                        "from different model files."
                     )
             else:
                 registration = self.register_embedder(
@@ -260,9 +275,9 @@ class KnowledgeModelMixin:
             identity = str(registration["id"])
             embedding_config = dict(registration.get("config") or DEFAULT_EMBEDDING_CONFIG)
         else:
-            # Keep even the non-registry index path content-addressed. The hash
-            # was already verified above and is reused from the persistent cache.
-            identity = actual_file_sha256
+            # Keep even the non-registry index path tied to the same lightweight
+            # model identity used by the embedder registry.
+            identity = actual_fingerprint.identity
             indexed_identity = self.store._parse_setting(self.store.settings().get("indexed_embedder_identity"))
             if indexed_identity and indexed_identity != identity:
                 raise ValueError(
@@ -439,7 +454,9 @@ class KnowledgeModelMixin:
         resolved_path = str(Path(path).expanduser().resolve(strict=True))
         # Verify built-in defaults against their trusted hashes. Custom rerankers
         # are accepted on first load and cached by the shared model-hash cache.
-        get_model_file_sha256(resolved_path, cancel_check=operation_check)
+        reranker_fingerprint = get_model_fingerprint(
+            resolved_path, cancel_check=operation_check,
+        )
         effective = int(n_gpu_layers)
         requested = int(effective if requested_gpu_layers is None else requested_gpu_layers)
         with GPU_LIFECYCLE_LOCK, self.index_lock, self.reranker_lock:
@@ -447,6 +464,7 @@ class KnowledgeModelMixin:
             if (
                 self.reranker is not None
                 and self.reranker_path == resolved_path
+                and getattr(self, "reranker_identity", None) == reranker_fingerprint.identity
                 and self.reranker_gpu_layers == effective
             ):
                 return {
@@ -464,6 +482,7 @@ class KnowledgeModelMixin:
             self.reranker = None
             self.reranker_path = None
             self.reranker_name = None
+            self.reranker_identity = None
             self.reranker_gpu_layers = None
             self.reranker_requested_gpu_layers = None
             self._check_operation(operation_check)
@@ -485,6 +504,7 @@ class KnowledgeModelMixin:
                 self.reranker = model
                 self.reranker_path = resolved_path
                 self.reranker_name = self._knowledge_model_display_name(resolved_path)
+                self.reranker_identity = reranker_fingerprint.identity
                 self.reranker_gpu_layers = effective
                 self.reranker_requested_gpu_layers = requested
                 self.store.set_setting("reranker_path", resolved_path)
@@ -524,6 +544,7 @@ class KnowledgeModelMixin:
                 self.reranker = None
                 self.reranker_path = None
                 self.reranker_name = None
+                self.reranker_identity = None
                 self.reranker_gpu_layers = None
                 self.reranker_requested_gpu_layers = None
                 model = None
@@ -837,14 +858,28 @@ class KnowledgeModelMixin:
                                 f"Registered embedder file is missing: {registered_path.name}. "
                                 "Place it in the default embedder folder or select it in Knowledge > Browse."
                             )
-                        current_file_sha256 = get_model_file_sha256(registered_path)
-                        registered_file_sha256 = str(registered_embedder.get("file_sha256") or "").casefold()
-                        if registered_file_sha256 != current_file_sha256:
+                        current_fingerprint = get_model_fingerprint(registered_path)
+                        registered_fingerprint = str(
+                            registered_embedder.get("file_fingerprint") or ""
+                        ).casefold()
+                        registered_size = int(registered_embedder.get("file_size") or 0)
+                        if not registered_fingerprint:
+                            # Upgrade old registrations in place while preserving
+                            # their ID, library assignments and vector database.
+                            registered_embedder = self.store.update_embedder_file_identity(
+                                str(registered_embedder["id"]),
+                                current_fingerprint.prefix_sha256,
+                                current_fingerprint.file_size,
+                            ) or registered_embedder
+                            registered_fingerprint = current_fingerprint.prefix_sha256
+                            registered_size = current_fingerprint.file_size
+                        if (
+                            registered_fingerprint != current_fingerprint.prefix_sha256
+                            or registered_size != current_fingerprint.file_size
+                        ):
                             if registered_path.name.casefold() == DEFAULT_EMBEDDER_NAME.casefold():
-                                # Older builds registered by filename. Do not silently
-                                # reuse their vector profile as though its weights had
-                                # been verified. Register the trusted current BGE file
-                                # under its content SHA and activate a fresh empty library.
+                                # A changed default gets a new identity and library;
+                                # existing vectors remain associated with the old model.
                                 result = self._auto_activate_default_embedder()
                                 if result is None:
                                     raise FileNotFoundError(
@@ -852,9 +887,9 @@ class KnowledgeModelMixin:
                                     )
                             else:
                                 raise RuntimeError(
-                                    f"Embedder file content changed for '{registered_path.name}'. "
-                                    "The existing library remains associated with the previous model hash. "
-                                    "Register this model again and create a new library to avoid mixing vectors."
+                                    f"Embedder file fingerprint changed for '{registered_path.name}'. "
+                                    "The existing library remains associated with the previous model. "
+                                    "Register this model again and create a new library."
                                 )
                         else:
                             result = self.activate_library(str(active_library_id))

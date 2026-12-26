@@ -76,7 +76,7 @@ from .model_runtime import (
     _load_model_in_background,
     _start_model_load,
     _unload_model_in_background,
-    _restore_knowledge_models_on_startup,
+    _restore_default_models_on_startup,
 )
 from .model_routes import (
     router as model_router,
@@ -144,7 +144,7 @@ def _restore_startup_models_with_readiness(
         "models": {},
     }
     try:
-        knowledge_status = _restore_knowledge_models_on_startup(application, knowledge_service)
+        knowledge_status = _restore_default_models_on_startup(application, knowledge_service)
         model_status: dict[str, dict[str, object]] = {
             "chat": dict(getattr(application.state, "default_chat_model_restore_status", {}) or {})
         }
@@ -264,13 +264,13 @@ async def lifespan(application: FastAPI):
         "message": "Waiting for initial model restoration.",
         "models": {},
     }
-    application.state.knowledge_model_startup_thread = threading.Thread(
+    application.state.default_model_startup_thread = threading.Thread(
         target=_restore_startup_models_with_readiness,
         args=(application, knowledge),
         name="knowledge-model-startup",
         daemon=True,
     )
-    application.state.knowledge_model_startup_thread.start()
+    application.state.default_model_startup_thread.start()
 
     print(
         "Browser server is available. InvenLens automatically loads the built-in "
@@ -306,7 +306,7 @@ async def lifespan(application: FastAPI):
             print(f"SHUTDOWN WARNING: {message}")
 
         knowledge_startup_thread = getattr(
-            application.state, "knowledge_model_startup_thread", None
+            application.state, "default_model_startup_thread", None
         )
         if knowledge_startup_thread is not None and knowledge_startup_thread.is_alive():
             try:

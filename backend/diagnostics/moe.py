@@ -12,6 +12,7 @@ from .profiles import (
     _load_profiles,
     _profile_fits,
     _profile_headroom,
+    _profile_load_count,
     _record_profile,
     _same_identity,
     _save_profiles,
@@ -56,9 +57,15 @@ def _compatible_moe_profiles(
     current_sample: dict[str, Any],
 ) -> list[dict[str, Any]]:
     """Return samples that differ only by their N_CPU_MOE setting."""
+    current_context = current_sample.get("context")
     comparable = [
         item for item in profiles
-        if item.get("n_gpu_layers") == current_sample.get("n_gpu_layers")
+        if item.get("load_succeeded", True) is not False
+        and item.get("n_gpu_layers") == current_sample.get("n_gpu_layers")
+        and (
+            current_context is None
+            or item.get("context", item.get("identity", {}).get("n_ctx")) in (None, current_context)
+        )
         and bool(item.get("cpu_moe")) == bool(current_sample.get("cpu_moe"))
         and int(item.get("moe_cache_size", 0)) == int(current_sample.get("moe_cache_size", 0))
         and abs(
@@ -630,11 +637,29 @@ def _recommend_moe_model(ctx: Any) -> dict[str, Any]:
     )
     updated_profiles = _record_profile(matching_profiles, ctx.identity, ctx.current_sample)
     saved = _save_profiles(ctx.history_path, updated_profiles)
+    successful_load_count = _profile_load_count(updated_profiles)
+    next_load_number = successful_load_count + 1
+    next_load_stage = (
+        "second_load" if next_load_number == 2
+        else "third_load" if next_load_number == 3
+        else "runtime_refinement"
+    )
+    ctx.report["optimization_feedback"] = {
+        "successful_runtime_loads": successful_load_count,
+        "next_load_number": next_load_number,
+        "next_load_stage": next_load_stage,
+        "profile_setting_count": len(updated_profiles),
+        "profile_kind": "moe_piecewise_allocation",
+    }
     print("\n[MoE ALLOCATION PROFILE]")
     print("N_CPU_MOE is treated as a discrete backend setting, NOT as a count of equal-sized blocks.")
     print("Host-expert bytes are never divided by GGUF block_count.")
     print("When dedicated host-expert cache bytes are absent, paired CPU-mapped buffer deltas are used only if the combined model-buffer total is stable.")
-    print(f"Comparable measured settings available: {len(updated_profiles)}")
+    print(f"Stored placement settings for this model/GPU profile: {len(updated_profiles)}")
+    print(
+        "Samples comparable to the current context and placement: "
+        f"{len(_compatible_moe_profiles(updated_profiles, ctx.current_sample))}"
+    )
     for item in sorted(updated_profiles, key=lambda row: (row["n_gpu_layers"], row["n_cpu_moe"])):
         physical_headroom, live_headroom = _profile_headroom(item)
         live_text = f"{live_headroom:,.2f} MiB" if live_headroom is not None else "not measured"
@@ -647,9 +672,16 @@ def _recommend_moe_model(ctx: Any) -> dict[str, Any]:
         )
     print(f"Allocation profile saved: {'YES' if saved else 'NO (could not write profile file)'}")
     current_sample_fits = _profile_fits(ctx.current_sample)
+    current_context = ctx.current_sample.get("context")
     full_gpu_candidates = [
         item for item in updated_profiles
-        if item.get("n_gpu_layers") == -1 and _profile_fits(item)
+        if item.get("n_gpu_layers") == -1
+        and item.get("load_succeeded", True) is not False
+        and (
+            current_context is None
+            or item.get("context", item.get("identity", {}).get("n_ctx")) in (None, current_context)
+        )
+        and _profile_fits(item)
     ]
     selected_measured_profile: dict[str, Any] | None = None
     second_load_suggestion: tuple[dict[str, Any], str, dict[str, Any]] | None = None
@@ -690,7 +722,11 @@ def _recommend_moe_model(ctx: Any) -> dict[str, Any]:
         ctx.report["recommendation_reason"] = reason
         print("\n[SECOND-LOAD MOE OPTIMIZATION]")
         print("The measured load leaves VRAM available beyond the configured safety reserve.")
-        print("The suggested settings are for the next load; nothing is reloaded automatically.")
+        print(
+            f"The suggestion targets the {next_load_number} load pass using "
+            f"{successful_load_count} successful runtime measurement(s)."
+        )
+        print("Nothing is reloaded automatically; Apply suggestion only prefills editable fields.")
         print(
             f"The optimizer preserves at least {VRAM_SAFETY_MARGIN_MIB:,.0f} MiB "
             "of observed free VRAM."

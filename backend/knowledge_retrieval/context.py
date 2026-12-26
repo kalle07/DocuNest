@@ -245,6 +245,9 @@ class RetrievalContextMixin:
                 "char_end": item.get("char_end"),
                 "source": Path(item["source_path"]).name,
                 "source_path": Path(item["source_path"]).name,
+                "source_type": (
+                    "pdf" if str(item.get("source_path") or "").casefold().endswith(".pdf") else "txt"
+                ),
                 "page_start": item.get("page_start"), "page_end": item.get("page_end"),
                 "text": item["text"], "distance": item.get("distance"),
                 "rerank_score": item.get("rerank_score"),

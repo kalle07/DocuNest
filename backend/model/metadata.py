@@ -43,10 +43,6 @@ def _iter_metadata_items(
         else:
             yield full_key, value
 
-def _flatten_metadata(metadata: Mapping[str, Any]) -> dict[str, Any]:
-    """Flatten metadata dictionaries and compact potentially huge values."""
-    return {key: _plain_value(value) for key, value in _iter_metadata_items(metadata)}
-
 def _first_value(
     metadata: Mapping[str, Any],
     predicates: tuple[str, ...],

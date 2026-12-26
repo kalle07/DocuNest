@@ -41,32 +41,107 @@ class LibraryOperations:
         return _embedder_display_name(candidate or model_name, Path(str(model_path or "embedder.gguf")))
 
     def register_embedder(self, record: dict[str, Any]) -> dict[str, Any]:
-        """Persist a content-addressed GGUF embedder registration."""
-        required = ("id", "model_name", "model_path", "file_sha256", "config_sha256",
-                    "config_json", "metadata_json", "database_name")
-        if any(not str(record.get(key) or "").strip() for key in required):
+        """Persist a fingerprint- and configuration-addressed embedder."""
+        required = (
+            "id", "model_name", "model_path", "file_fingerprint", "file_size",
+            "config_sha256", "config_json", "metadata_json", "database_name",
+        )
+        if any(record.get(key) is None or str(record.get(key)).strip() == "" for key in required):
             raise ValueError("Embedder registration is missing required identity metadata.")
+        fingerprint = str(record["file_fingerprint"]).casefold()
+        file_size = int(record["file_size"])
+        if len(fingerprint) != 64 or any(char not in "0123456789abcdef" for char in fingerprint):
+            raise ValueError("Embedder file fingerprint must be a SHA-256 hex digest.")
+        if file_size < 0:
+            raise ValueError("Embedder file size cannot be negative.")
+
         now = _now()
         with self._connection() as connection:
+            # First reuse a previously registered copy of the same model/config.
             existing = connection.execute(
-                "SELECT file_sha256,config_sha256 FROM embedders WHERE id=?", (record["id"],)
+                "SELECT * FROM embedders WHERE file_fingerprint=? AND file_size=? "
+                "AND config_sha256=? ORDER BY created_at LIMIT 1",
+                (fingerprint, file_size, record["config_sha256"]),
             ).fetchone()
-            if existing and (existing["file_sha256"] != record["file_sha256"]
-                             or existing["config_sha256"] != record["config_sha256"]):
+
+            # Upgrade an older full-SHA registration in place when its path and
+            # embedding configuration still identify the same registered model.
+            # Keeping id/database_name preserves library assignments and vectors.
+            if existing is None:
+                existing = connection.execute(
+                    "SELECT * FROM embedders WHERE COALESCE(file_fingerprint,'')='' "
+                    "AND model_path=? AND config_sha256=? ORDER BY created_at LIMIT 1",
+                    (record["model_path"], record["config_sha256"]),
+                ).fetchone()
+
+            if existing is not None:
+                embedder_id = str(existing["id"])
+                database_name = str(existing["database_name"])
+                connection.execute(
+                    "UPDATE embedders SET model_name=?,model_path=?,file_fingerprint=?,file_size=?,"
+                    "config_json=?,metadata_json=?,metadata_embedding_length=COALESCE(?,metadata_embedding_length),"
+                    "updated_at=? WHERE id=?",
+                    (
+                        record["model_name"], record["model_path"], fingerprint, file_size,
+                        record["config_json"], record["metadata_json"],
+                        record.get("metadata_embedding_length"), now, embedder_id,
+                    ),
+                )
+                return self.get_embedder(embedder_id) or {}
+
+            existing_id = connection.execute(
+                "SELECT file_fingerprint,file_size,config_sha256 FROM embedders WHERE id=?",
+                (record["id"],),
+            ).fetchone()
+            if existing_id and (
+                existing_id["file_fingerprint"] != fingerprint
+                or int(existing_id["file_size"] or 0) != file_size
+                or existing_id["config_sha256"] != record["config_sha256"]
+            ):
                 raise RuntimeError("Embedder identity collision detected.")
+
+            insert_columns = [
+                "id", "model_name", "model_path", "file_fingerprint", "file_size",
+                "config_sha256", "config_json", "metadata_json", "metadata_embedding_length",
+                "database_name", "created_at", "updated_at",
+            ]
+            insert_values = [
+                record["id"], record["model_name"], record["model_path"], fingerprint, file_size,
+                record["config_sha256"], record["config_json"], record["metadata_json"],
+                record.get("metadata_embedding_length"), record["database_name"], now, now,
+            ]
+            placeholders = ",".join("?" for _ in insert_columns)
             connection.execute(
-                "INSERT INTO embedders(id,model_name,model_path,file_sha256,config_sha256,config_json,"
-                "metadata_json,metadata_embedding_length,database_name,created_at,updated_at) "
-                "VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET "
-                "model_name=excluded.model_name,model_path=excluded.model_path,"
-                "metadata_json=excluded.metadata_json,"
-                "metadata_embedding_length=COALESCE(excluded.metadata_embedding_length,embedders.metadata_embedding_length),"
-                "updated_at=excluded.updated_at",
-                (record["id"], record["model_name"], record["model_path"], record["file_sha256"],
-                 record["config_sha256"], record["config_json"], record["metadata_json"],
-                 record.get("metadata_embedding_length"), record["database_name"], now, now),
+                f"INSERT INTO embedders({','.join(insert_columns)}) VALUES({placeholders})",
+                insert_values,
             )
         return self.get_embedder(str(record["id"])) or {}
+
+    def update_embedder_file_identity(
+        self, embedder_id: str, file_fingerprint: str, file_size: int,
+    ) -> dict[str, Any] | None:
+        """Upgrade one legacy registration without changing its library identity."""
+        fingerprint = str(file_fingerprint).casefold()
+        size = int(file_size)
+        if len(fingerprint) != 64 or any(char not in "0123456789abcdef" for char in fingerprint):
+            raise ValueError("Embedder file fingerprint must be a SHA-256 hex digest.")
+        if size < 0:
+            raise ValueError("Embedder file size cannot be negative.")
+        with self._connection() as connection:
+            row = connection.execute(
+                "SELECT file_fingerprint,file_size FROM embedders WHERE id=?", (str(embedder_id),)
+            ).fetchone()
+            if row is None:
+                raise KeyError("Embedder registration not found.")
+            stored = str(row["file_fingerprint"] or "").casefold()
+            stored_size = int(row["file_size"] or 0)
+            if stored and (stored != fingerprint or stored_size != size):
+                raise ValueError("The registered embedder fingerprint does not match the selected GGUF.")
+            connection.execute(
+                "UPDATE embedders SET file_fingerprint=?,file_size=?,updated_at=? WHERE id=?",
+                (fingerprint, size, _now(), str(embedder_id)),
+            )
+        return self.get_embedder(str(embedder_id))
 
     def preview_embedder_unregistration(self, embedder_id: str) -> dict[str, Any]:
         """Summarize every metadata record owned by an embedder before deletion."""
@@ -424,7 +499,7 @@ class LibraryOperations:
         with self._connection() as connection:
             row = connection.execute(
                 "SELECT l.*,e.model_name AS embedder_name,e.model_path AS embedder_path,"
-                "e.file_sha256 AS embedder_sha256,e.config_sha256 AS embedder_config_sha256,"
+                "e.file_fingerprint AS embedder_fingerprint,e.file_size AS embedder_file_size,e.config_sha256 AS embedder_config_sha256,"
                 "e.database_name AS embedder_database,e.embedding_dimension,"
                 "e.metadata_json AS embedder_metadata_json "
                 "FROM libraries l LEFT JOIN embedders e ON e.id=l.embedder_id WHERE l.id=?",
@@ -507,7 +582,7 @@ class LibraryOperations:
         with self._connection() as connection:
             rows = connection.execute(
                 "SELECT l.id,l.name,l.embedder_id,e.model_name AS embedder_name,"
-                "e.model_path AS embedder_path,e.file_sha256 AS embedder_sha256,"
+                "e.model_path AS embedder_path,e.file_fingerprint AS embedder_fingerprint,e.file_size AS embedder_file_size,"
                 "e.config_sha256 AS embedder_config_sha256,e.database_name AS embedder_database,"
                 "e.metadata_json AS embedder_metadata_json,"
                 "l.created_at,l.updated_at,"

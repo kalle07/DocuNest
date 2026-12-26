@@ -64,7 +64,7 @@ def _profile_identity(
 ) -> dict[str, Any]:
     """Fields that must match before two measured loads are comparable."""
     settings = runtime_settings or {}
-    return {
+    identity = {
         "model_path": _normalise_path(os.fspath(model_path)) if model_path else "unknown",
         "architecture": architecture or "unknown",
         "model_params": model_params or "unknown",
@@ -72,7 +72,9 @@ def _profile_identity(
         "expert_count": expert_count,
         "gpu_name": (device_name or "unknown").lower(),
         "total_vram_mib": round(total_vram) if total_vram is not None else None,
-        "n_ctx": int(settings["n_ctx"]),
+        # Context is a measurement dimension, not model identity. Keeping it
+        # out of the identity lets iterative loads at different contexts share
+        # a model profile while each sample retains its own context value.
         "training_context_length": int(settings["training_context_length"]),
         "type_k": str(settings.get("type_k", TYPE_K)),
         "type_v": str(settings.get("type_v", TYPE_V)),
@@ -83,6 +85,20 @@ def _profile_identity(
         "cpu_moe": bool(settings.get("cpu_moe", CPU_MOE)),
         "moe_cache_size": int(settings.get("moe_cache_size", MOE_CACHE_SIZE)),
     }
+    model_fingerprint = str(settings.get("model_fingerprint") or "").strip().lower()
+    model_file_size = settings.get("model_file_size")
+    if len(model_fingerprint) == 64 and all(
+        char in "0123456789abcdef" for char in model_fingerprint
+    ):
+        identity["model_fingerprint"] = model_fingerprint
+        identity["model_file_size"] = int(model_file_size) if model_file_size is not None else None
+    for setting_key in ("effective_type_k", "effective_type_v"):
+        effective = settings.get(setting_key)
+        if isinstance(effective, (list, tuple, set)):
+            identity[setting_key] = sorted({str(value).lower() for value in effective})
+        elif effective:
+            identity[setting_key] = str(effective).lower()
+    return identity
 
 
 def _load_profiles(path: Path) -> list[dict[str, Any]]:
@@ -147,8 +163,28 @@ def _save_dense_profiles(path: Path, profiles: list[dict[str, Any]]) -> bool:
 
 
 def _same_identity(left: dict[str, Any], right: dict[str, Any]) -> bool:
-    """Match all known identity fields; unknown model parameter counts are wildcards."""
+    """Match model/runtime identity using the 100 KiB fingerprint and file size.
+
+    Matching fingerprints allow the same GGUF to reuse a profile after being
+    moved or copied. Older profiles without a fingerprint are not reused.
+    Context is deliberately stored on each measurement, not identity.
+    """
+    left_fingerprint = str(left.get("model_fingerprint") or "").lower()
+    right_fingerprint = str(right.get("model_fingerprint") or "").lower()
+    if bool(left_fingerprint) != bool(right_fingerprint):
+        return False
+    if left_fingerprint and right_fingerprint and left_fingerprint != right_fingerprint:
+        return False
+    if left_fingerprint and left.get("model_file_size") != right.get("model_file_size"):
+        return False
+    has_matching_fingerprint = bool(
+        left_fingerprint and right_fingerprint and left_fingerprint == right_fingerprint
+    )
     for key, value in right.items():
+        if key == "model_fingerprint":
+            continue
+        if key == "model_path" and has_matching_fingerprint:
+            continue
         stored = left.get(key)
         if key == "model_params" and (stored == "unknown" or value == "unknown"):
             continue
@@ -162,17 +198,48 @@ def _record_profile(
     identity: dict[str, Any],
     sample: dict[str, Any],
 ) -> list[dict[str, Any]]:
-    """Replace the previous measurement for this exact discrete setting."""
-    updated = [
-        item for item in profiles
-        if not (
-            _same_identity(item.get("identity", {}), identity)
+    """Upsert a MoE measurement and retain repeat-load calibration count."""
+    matching = next(
+        (
+            item for item in profiles
+            if _same_identity(item.get("identity", {}), identity)
             and item.get("n_cpu_moe") == sample["n_cpu_moe"]
             and item.get("n_gpu_layers") == sample["n_gpu_layers"]
-        )
+            and (
+                item.get("context", item.get("identity", {}).get("n_ctx")) is None
+                or sample.get("context", identity.get("n_ctx")) is None
+                or item.get("context", item.get("identity", {}).get("n_ctx"))
+                == sample.get("context", identity.get("n_ctx"))
+            )
+        ),
+        None,
+    )
+    measurement_count = int((matching or {}).get("measurement_count", 1)) + (1 if matching else 0)
+    updated = [
+        item for item in profiles
+        if item is not matching
     ]
-    updated.append({"identity": identity, **sample})
+    updated.append({
+        "identity": identity,
+        **sample,
+        "measurement_count": measurement_count,
+    })
     return updated[-100:]
+
+
+def _profile_load_count(profiles: list[dict[str, Any]]) -> int:
+    """Count successful runtime measurements represented by profile rows."""
+    return sum(max(1, int(item.get("measurement_count", 1))) for item in profiles)
+
+
+def _dense_profile_load_count(profile: dict[str, Any] | None) -> int:
+    """Return the number of successful loads accumulated for one dense model."""
+    if not profile:
+        return 0
+    try:
+        return max(0, int(profile.get("load_count", len(profile.get("samples", [])))))
+    except (TypeError, ValueError):
+        return len(profile.get("samples", []))
 
 
 def _gpu_requirement(sample: dict[str, Any]) -> float:
@@ -200,6 +267,8 @@ def _profile_headroom(sample: dict[str, Any]) -> tuple[float | None, float | Non
 
 
 def _profile_fits(sample: dict[str, Any]) -> bool:
+    if sample.get("load_succeeded") is False:
+        return False
     physical, live = _profile_headroom(sample)
     if physical is None or physical < 0:
         return False
@@ -272,5 +341,10 @@ def _record_dense_sample(
         )
     ]
     samples.append(sample)
-    updated.append({"identity": identity, "samples": samples[-12:]})
+    previous_load_count = int((matching or {}).get("load_count", len(matching.get("samples", [])) if matching else 0))
+    updated.append({
+        "identity": identity,
+        "samples": samples[-12:],
+        "load_count": previous_load_count + 1,
+    })
     return updated[-100:]

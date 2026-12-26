@@ -77,6 +77,8 @@ from .profiles import (
     _gpu_requirement,
     _profile_headroom,
     _profile_fits,
+    _profile_load_count,
+    _dense_profile_load_count,
     _hydrate_profile_cpu_mapped_values,
     _record_dense_sample,
 )

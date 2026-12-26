@@ -312,7 +312,7 @@ class TopicOperations:
         with self._connection() as connection:
             library = connection.execute(
                 "SELECT l.*,e.model_name AS embedder_name,e.model_path AS embedder_path,"
-                "e.file_sha256 AS embedder_sha256,e.config_sha256 AS embedder_config_sha256,"
+                "e.file_fingerprint AS embedder_fingerprint,e.file_size AS embedder_file_size,e.config_sha256 AS embedder_config_sha256,"
                 "e.database_name AS embedder_database,e.metadata_json AS embedder_metadata_json "
                 "FROM libraries l "
                 "LEFT JOIN embedders e ON e.id=l.embedder_id WHERE l.id=?", (library_id,)

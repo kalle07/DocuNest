@@ -81,7 +81,7 @@ def knowledge_register_embedder(
             body.model_path, body.embedding_config, **register_kwargs
         )
         outcome = "completed"
-        message = "Embedder registered by verified SHA-256 and embedding configuration."
+        message = "Embedder registered by 100 KiB SHA-256 fingerprint, file size and embedding configuration."
         return {"embedder": result, "warning": None}
     except OperationCancelledError as exc:
         outcome, message = "completed", "Embedder registration cancelled."

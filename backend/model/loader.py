@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import re
 import sys
 import tempfile
+from collections import Counter
 from datetime import datetime
 from pathlib import Path
 from typing import Callable, Any
@@ -23,6 +25,75 @@ from ..config import (
 from ..diagnostics.logs import extract_backend_events, format_model_parameter_check
 from ..model_load_profiles import build_chat_model_load_options
 from ..diagnostics.recommendations import estimate_optimal_parameters
+
+
+class _LlamaLogCapture(logging.Handler):
+    """Capture Python-bridged llama.cpp log records for one model load.
+
+    llama-cpp-python can forward native callbacks through its ``llama_cpp``
+    logger. Those records may use a StreamHandler whose stream was bound before
+    the file-descriptor redirection below, so redirecting fd 1/2 alone is not
+    sufficient. A temporary handler captures those records without changing
+    the logger's level, existing handlers, or propagation settings.
+    """
+
+    def __init__(self) -> None:
+        super().__init__(level=logging.NOTSET)
+        self.lines: list[str] = []
+        self.setFormatter(logging.Formatter("%(message)s"))
+
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            message = self.format(record)
+        except Exception:
+            self.handleError(record)
+            return
+        self.lines.extend(line for line in message.splitlines() if line.strip())
+
+
+def _attach_llama_log_capture(
+) -> tuple[_LlamaLogCapture, list[logging.Logger]]:
+    """Attach a temporary capture handler to llama-cpp-python loggers.
+
+    Normal child loggers propagate to ``llama_cpp``. Also attach directly to
+    existing non-propagating descendants so custom llama-cpp-python logging
+    configurations remain measurable.
+    """
+    capture = _LlamaLogCapture()
+    namespace_logger = logging.getLogger("llama_cpp")
+    targets = [namespace_logger]
+    for name, candidate in logging.root.manager.loggerDict.items():
+        if (
+            isinstance(candidate, logging.Logger)
+            and name.startswith("llama_cpp.")
+            and not candidate.propagate
+        ):
+            targets.append(candidate)
+
+    for logger in targets:
+        logger.addHandler(capture)
+    return capture, targets
+
+
+def _merge_captured_log_lines(
+    file_descriptor_lines: list[str],
+    python_logger_lines: list[str],
+) -> list[str]:
+    """Merge fd and Python-logger captures without double-counting echoes.
+
+    The two channels can contain the same message when a logger handler writes
+    to a redirected stream and also propagates its LogRecord. Keep the maximum
+    occurrence count per exact line, preserving the fd-capture order and then
+    appending logger-only messages in their original order.
+    """
+    remaining = Counter(file_descriptor_lines)
+    merged = list(file_descriptor_lines)
+    for line in python_logger_lines:
+        if remaining[line] > 0:
+            remaining[line] -= 1
+        else:
+            merged.append(line)
+    return merged
 
 
 class SpeculativeMTPInitializationError(RuntimeError):
@@ -151,6 +222,7 @@ def load_model_with_diagnostics(
     runtime_settings: dict[str, object] | None = None,
     quiet_on_error: bool = False,
     analysis_callback: Callable[[dict[str, Any]], None] | None = None,
+    model_info: dict[str, Any] | None = None,
 ) -> Llama:
     """Load the model, save native logs, and print concise diagnostics."""
 
@@ -169,19 +241,37 @@ def load_model_with_diagnostics(
     print("\nLoading model...")
 
     with tempfile.TemporaryFile(mode="w+b") as log_file:
-
-        sys.stdout.flush()
-        sys.stderr.flush()
+        if sys.stdout is not None:
+            sys.stdout.flush()
+        if sys.stderr is not None:
+            sys.stderr.flush()
 
         saved_stdout = os.dup(1)
         saved_stderr = os.dup(2)
+        original_python_stdout = sys.stdout
+        original_python_stderr = sys.stderr
+        python_capture_stream = os.fdopen(
+            os.dup(log_file.fileno()),
+            "w",
+            encoding="utf-8",
+            errors="replace",
+            buffering=1,
+        )
+        llama_log_capture, captured_loggers = _attach_llama_log_capture()
 
         model = None
         load_error = None
 
         try:
+            # Native C writes use the process file descriptors. Python-level
+            # writes use sys.stdout/sys.stderr objects, which may have been
+            # bound to the persistent runtime log before fd redirection. Route
+            # both paths into this per-load file so they cannot leak into, or
+            # be confused with, earlier embedder/reranker/chat load sessions.
             os.dup2(log_file.fileno(), 1)
             os.dup2(log_file.fileno(), 2)
+            sys.stdout = python_capture_stream
+            sys.stderr = python_capture_stream
 
             try:
                 model = Llama(**model_kwargs)
@@ -189,26 +279,36 @@ def load_model_with_diagnostics(
                 load_error = exc
 
         finally:
-            sys.stdout.flush()
-            sys.stderr.flush()
-
-            os.dup2(saved_stdout, 1)
-            os.dup2(saved_stderr, 2)
-
-            os.close(saved_stdout)
-            os.close(saved_stderr)
+            try:
+                python_capture_stream.flush()
+            finally:
+                sys.stdout = original_python_stdout
+                sys.stderr = original_python_stderr
+                os.dup2(saved_stdout, 1)
+                os.dup2(saved_stderr, 2)
+                os.close(saved_stdout)
+                os.close(saved_stderr)
+                python_capture_stream.close()
+                for logger in captured_loggers:
+                    logger.removeHandler(llama_log_capture)
+                llama_log_capture.close()
 
         log_file.seek(0)
+        log_text = log_file.read().decode("utf-8", errors="replace")
 
-        log_text = log_file.read().decode(
-            "utf-8",
-            errors="replace",
-        )
+    # Native output can arrive through C file descriptors or through the
+    # Python logging callback used by llama-cpp-python. Merge both captures
+    # for this constructor invocation only; never parse the accumulated app
+    # runtime log, which may contain older chat/embedder/reranker sessions.
+    fd_lines = extract_backend_events(log_text)
+    logger_text = "\n".join(llama_log_capture.lines)
+    logger_lines = extract_backend_events(logger_text)
+    captured_lines = _merge_captured_log_lines(fd_lines, logger_lines)
 
     # Extract every captured message. VERBOSITY controls what llama.cpp emits;
-    # the complete captured output is saved to a TXT file, never printed raw.
+    # the complete per-load output is saved to a TXT file, never printed raw.
     clean_lines = []
-    for line in extract_backend_events(log_text):
+    for line in captured_lines:
         line = re.sub(r"^[\x00-\x1f]+", "", line).strip()
         if line:
             clean_lines.append(line)
@@ -273,6 +373,7 @@ def load_model_with_diagnostics(
         clean_lines,
         model_path=model_kwargs.get("model_path"),
         runtime_settings=active_settings,
+        model_info=model_info,
     )
     if isinstance(load_report, dict):
         load_report["native_log_path"] = str(log_path) if log_path is not None else None
@@ -307,6 +408,7 @@ def load_model_with_optional_mtp(
     runtime_settings: dict[str, object] | None = None,
     analysis_callback: Callable[[dict[str, Any]], None] | None = None,
     mtp_status_callback: Callable[[str, str | None], None] | None = None,
+    model_info: dict[str, Any] | None = None,
 ) -> Llama:
     """Load once, optionally enabling MTP during that single initialization.
 
@@ -336,7 +438,7 @@ def load_model_with_optional_mtp(
     if not mtp_enabled:
         report_mtp_status("disabled")
         print("Speculative MTP: disabled for this model load.")
-        return load_model_with_diagnostics(model_kwargs, runtime_settings=runtime_settings, analysis_callback=analysis_callback)
+        return load_model_with_diagnostics(model_kwargs, runtime_settings=runtime_settings, analysis_callback=analysis_callback, model_info=model_info)
 
     try:
         from llama_cpp.llama_speculative import SpecConfig, SpeculativeType
@@ -346,7 +448,7 @@ def load_model_with_optional_mtp(
         print(
             f"{message} Loading normally without MTP."
         )
-        return load_model_with_diagnostics(model_kwargs, runtime_settings=runtime_settings, analysis_callback=analysis_callback)
+        return load_model_with_diagnostics(model_kwargs, runtime_settings=runtime_settings, analysis_callback=analysis_callback, model_info=model_info)
 
     try:
         speculative_config = SpecConfig(
@@ -361,7 +463,7 @@ def load_model_with_optional_mtp(
         )
         report_mtp_status("configuration_unsupported", message)
         print(f"{message} Loading normally without MTP.")
-        return load_model_with_diagnostics(model_kwargs, runtime_settings=runtime_settings, analysis_callback=analysis_callback)
+        return load_model_with_diagnostics(model_kwargs, runtime_settings=runtime_settings, analysis_callback=analysis_callback, model_info=model_info)
 
     mtp_model_kwargs = dict(model_kwargs)
     mtp_model_kwargs["speculative"] = speculative_config
@@ -372,6 +474,7 @@ def load_model_with_optional_mtp(
             runtime_settings=runtime_settings,
             quiet_on_error=True,
             analysis_callback=analysis_callback,
+            model_info=model_info,
         )
     except Exception as mtp_error:
         failure_message = (

@@ -7,6 +7,7 @@ from typing import Any
 
 from ..config import VRAM_SAFETY_MARGIN_MIB
 from .profiles import (
+    _dense_profile_load_count,
     _load_dense_profiles,
     _record_dense_sample,
     _same_identity,
@@ -209,6 +210,7 @@ def _recommend_dense_model(ctx: Any) -> dict[str, Any]:
             dense_profiles = _load_dense_profiles(ctx.history_path)
             dense_sample = {
                 "context": int(ctx.measured_context) if ctx.measured_context is not None else 0,
+                "load_succeeded": load_succeeded,
                 "n_gpu_layers": int(ctx.current_n_gpu_layers),
                 "physical_layers_total": ctx.physical_layers,
                 "physical_layers_loaded": ctx.loaded_physical_layers,
@@ -220,6 +222,12 @@ def _recommend_dense_model(ctx: Any) -> dict[str, Any]:
                 "compute_mib": round(ctx.compute_mib, 2),
                 "output_mib": round(ctx.output_mib, 2),
                 "other_gpu_mib": round(ctx.other_gpu_mib, 2),
+                "kv_mib_per_token": ctx.kv_per_token,
+                "kv_projection_method": ctx.kv_projection_method,
+                "kv_cache_allocations": [
+                    {key: value for key, value in item.items() if key != "source_line"}
+                    for item in ctx.kv_cache_allocations
+                ],
                 "free_before_mib": round(ctx.free_vram, 2) if ctx.free_vram is not None else None,
                 "total_vram_mib": round(ctx.total_vram, 2),
             }
@@ -239,6 +247,20 @@ def _recommend_dense_model(ctx: Any) -> dict[str, Any]:
                 None,
             )
             dense_samples = list(matching_dense_entry.get("samples", [])) if matching_dense_entry else []
+            successful_load_count = _dense_profile_load_count(matching_dense_entry)
+            next_load_number = successful_load_count + 1
+            next_load_stage = (
+                "second_load" if next_load_number == 2
+                else "third_load" if next_load_number == 3
+                else "runtime_refinement"
+            )
+            ctx.report["optimization_feedback"] = {
+                "successful_runtime_loads": successful_load_count,
+                "next_load_number": next_load_number,
+                "next_load_stage": next_load_stage,
+                "profile_sample_count": len(dense_samples),
+                "profile_kind": "dense_context_growth",
+            }
             growth_rate, growth_method, growth_contexts = _dense_context_growth_rate(
                 dense_samples,
                 dense_sample,

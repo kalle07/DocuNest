@@ -16,10 +16,10 @@ try:
 except ImportError:  # pragma: no cover - depends on the user's environment
     GGUFParser = None  # type: ignore[assignment,misc]
 
+from .gpu_memory import detect_free_vram
 from .metadata import (
     _as_int,
     _first_value,
-    _flatten_metadata,
     _format_bytes,
     _is_enabled_metadata_value,
     _iter_metadata_items,
@@ -391,6 +391,18 @@ def inspect_gguf_model(model_path: str | Path) -> dict[str, Any]:
         flat, ("full_attention_interval",)
     )
     full_attention_interval = _as_int(full_attention_interval_value)
+    # Use the currently free VRAM reported by either vendor utility when
+    # available. Each probe is independent; a failure simply leaves the
+    # existing 16 GiB planning fallback in place.
+    gpu_memory = detect_free_vram()
+    detected_free_vram_mib = gpu_memory.get("free_vram_mib")
+    if detected_free_vram_mib is not None:
+        initial_vram_gib = min(128.0, float(detected_free_vram_mib) / 1024)
+        vram_budget_source = "live_free_vram"
+    else:
+        initial_vram_gib = _INITIAL_VRAM_GIB
+        vram_budget_source = "fallback_estimate"
+
     file_size_guess = _file_size_gpu_guess(
         file_size_bytes=file_size,
         block_count=block_count,
@@ -405,7 +417,14 @@ def inspect_gguf_model(model_path: str | Path) -> dict[str, Any]:
         embedding_length=_as_int(embedding_value),
         key_length=_as_int(key_length_value),
         value_length=_as_int(value_length_value),
+        gpu_vram_gib=initial_vram_gib,
     )
+    file_size_guess.update({
+        "detected_free_vram_mib": detected_free_vram_mib,
+        "vram_budget_source": vram_budget_source,
+        "vram_probe_sources": list(gpu_memory.get("sources") or []),
+        "vram_probe_gpu_count": int(gpu_memory.get("gpu_count") or 0),
+    })
     suggested_n_gpu_layers = int(file_size_guess["suggested_n_gpu_layers"])
 
     mtp_status_parts: list[str] = []
@@ -511,7 +530,7 @@ def inspect_gguf_model(model_path: str | Path) -> dict[str, Any]:
         "file_size_gpu_guess": file_size_guess,
         "metadata_summary": relevant_metadata,
         "defaults": {
-            "gpu_vram_gib": _INITIAL_VRAM_GIB,
+            "gpu_vram_gib": float(file_size_guess["assumed_vram_gib"]),
             "n_ctx": initial_context,
             "n_gpu_layers": suggested_n_gpu_layers,
             "type_k": "q8_0",

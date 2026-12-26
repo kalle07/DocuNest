@@ -65,6 +65,10 @@ def recalculate_placement_for_context_increase(
     """
     if not isinstance(previous_report, dict):
         return None, None
+    if previous_report.get("load_succeeded") is False:
+        # A partial/failed constructor may still expose diagnostic allocations,
+        # but they are not a trustworthy baseline for a higher-context load.
+        return None, None
     try:
         same_path = _normalise_path(os.fspath(previous_report.get("model_path") or "")) == _normalise_path(os.fspath(model_path))
     except (TypeError, ValueError):
@@ -117,6 +121,21 @@ def recalculate_placement_for_context_increase(
                 or runtime_settings.get("training_context_length")
             ),
         }
+        # Carry the same lightweight file identity used by the measured
+        # profile so context recalculation reuses only samples for this GGUF.
+        model_fingerprint = model.get("file_fingerprint")
+        if model_fingerprint:
+            baseline_settings["model_fingerprint"] = model_fingerprint
+            baseline_settings["model_file_size"] = model.get("file_size_bytes")
+        cache_validation = previous_report.get("kv_cache_setting_validation") or {}
+        for actual_key, setting_key, requested_key in (
+            ("actual_type_k", "effective_type_k", "type_k"),
+            ("actual_type_v", "effective_type_v", "type_v"),
+        ):
+            actual_types = cache_validation.get(actual_key)
+            if isinstance(actual_types, list) and len(actual_types) == 1:
+                baseline_settings[setting_key] = actual_types
+                baseline_settings[requested_key] = actual_types[0]
         identity = _profile_identity(
             architecture=model.get("architecture") or model_info.get("architecture"),
             model_params=model.get("model_parameter_label"),
@@ -245,6 +264,7 @@ def estimate_optimal_parameters(
     model_path: str | os.PathLike[str] | None = None,
     profile_path: str | os.PathLike[str] | None = None,
     runtime_settings: dict[str, Any] | None = None,
+    model_info: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Print and return recommendations from measured allocations and load history.
 
@@ -255,6 +275,7 @@ def estimate_optimal_parameters(
     """
     log_text = "\n".join(log_lines)
     settings = dict(runtime_settings or {})
+    gguf_info = model_info if isinstance(model_info, dict) else {}
     profile_identity_settings = dict(settings)
     # N_CTX must come from the inspected model settings. Runtime log values
     # describe an allocation; they are measurements only and never defaults.
@@ -313,7 +334,20 @@ def estimate_optimal_parameters(
         log_text,
         re.IGNORECASE,
     )
-    architecture = architecture_match.group(1) if architecture_match else None
+    if architecture_match is None:
+        # Some llama.cpp builds print the normalized architecture summary
+        # without repeating the original GGUF metadata key. Accept any
+        # architecture token here (LFM, Nanbeige, Qwen, and future families)
+        # rather than maintaining a model-name allowlist.
+        architecture_match = re.search(
+            r"\bprint_info:\s*arch\s*=\s*['\"]?([A-Za-z0-9_.-]+)",
+            log_text,
+            re.IGNORECASE,
+        )
+    architecture = (
+        architecture_match.group(1) if architecture_match
+        else str(gguf_info.get("architecture") or "") or None
+    )
     architecture_lower = architecture.lower() if architecture else ""
 
     expert_counts = [
@@ -328,7 +362,11 @@ def estimate_optimal_parameters(
         log_text,
         r"\b(?:expert_used_count|n_expert_used)\b[^\n=]*=\s*(\d+)",
     )
-    expert_count = max(expert_counts) if expert_counts else None
+    if expert_used is None:
+        expert_used = _as_positive_int(gguf_info.get("expert_used_count"))
+    expert_count = max(expert_counts) if expert_counts else _as_positive_int(
+        gguf_info.get("expert_count")
+    )
 
     moe_matches = re.findall(
         r"CUDA(\d+) MoE cache size\s*=\s*([\d.]+)\s*MiB\s+for\s+"
@@ -362,6 +400,8 @@ def estimate_optimal_parameters(
     )
     if known_moe:
         has_moe: bool | None = True
+    elif isinstance(gguf_info.get("is_moe"), bool):
+        has_moe = bool(gguf_info["is_moe"])
     elif architecture:
         has_moe = False
     else:
@@ -371,12 +411,16 @@ def estimate_optimal_parameters(
         log_text,
         r"\b(?:[A-Za-z0-9_.-]+\.)?block_count\b[^\n=]*=\s*(\d+)",
     )
+    if block_count is None:
+        block_count = _as_positive_int(gguf_info.get("block_count"))
     physical_layers = _last_int(log_text, r"offloaded\s+\d+/(\d+)\s+layers")
     loaded_physical_layers = _last_int(log_text, r"offloaded\s+(\d+)/(?:\d+)\s+layers")
     repeating_layers_loaded = _last_int(
         log_text, r"offloading\s+(\d+)\s+repeating\s+layers\s+to\s+GPU"
     )
-    model_params = _model_parameter_label(log_text)
+    model_params = _model_parameter_label(log_text) or (
+        str(gguf_info.get("parameter_count_label") or "") or None
+    )
     # GGUF n_ctx_train is the hard application maximum. Runtime log context
     # values are used only to measure the allocated KV cache, never as a limit
     # or as a substitute for missing GGUF metadata.
@@ -441,11 +485,66 @@ def estimate_optimal_parameters(
             item["cells"] for item in kv_cache_allocations
         )
 
-    kv_per_token = (
-        kv_measured_mib / measured_context
-        if kv_measured_mib > 0 and measured_context else None
+    # Per-cache cell counts are useful only when they represent the same
+    # sequence context. Hybrid/SWA models can have bounded caches whose cell
+    # count is intentionally smaller than n_ctx_seq; scaling those caches to
+    # the full context would overestimate their memory. Use per-cache slopes
+    # only when every allocation is aligned with the measured sequence context.
+    kv_projection_details: list[dict[str, Any]] = []
+    allocation_cells = [
+        int(item.get("cells") or 0) for item in kv_cache_allocations
+    ]
+    per_cache_cells_aligned = bool(
+        kv_cache_allocations
+        and measured_context is not None
+        and measured_context > 0
+        and all(cells == measured_context for cells in allocation_cells)
     )
-    target_kv_mib = kv_per_token * current_n_ctx if kv_per_token is not None else None
+    if per_cache_cells_aligned and current_n_ctx > 0:
+        for index, allocation in enumerate(kv_cache_allocations, start=1):
+            cells = int(allocation["cells"])
+            total_mib = float(allocation.get("total_mib") or 0.0)
+            rate = total_mib / cells
+            kv_projection_details.append({
+                "allocation": index,
+                "cells": cells,
+                "measured_mib": round(total_mib, 2),
+                "mib_per_cell": round(rate, 10),
+                "projected_mib": round(rate * current_n_ctx, 2),
+                "layers": allocation.get("layers"),
+                "type_k": allocation.get("type_k"),
+                "type_v": allocation.get("type_v"),
+            })
+        target_kv_mib = sum(item["projected_mib"] for item in kv_projection_details)
+        kv_per_token = target_kv_mib / current_n_ctx
+        kv_projection_method = "sum_of_aligned_per_cache_cell_projections"
+    else:
+        kv_per_token = (
+            kv_measured_mib / measured_context
+            if kv_measured_mib > 0 and measured_context else None
+        )
+        target_kv_mib = kv_per_token * current_n_ctx if kv_per_token is not None else None
+        kv_projection_method = (
+            "aggregate_kv_due_to_mixed_cache_cell_counts"
+            if kv_cache_allocations and kv_per_token is not None
+            else "aggregate_kv_over_measured_context" if kv_per_token is not None else None
+        )
+        if kv_cache_allocations:
+            kv_projection_details = [
+                {
+                    "allocation": index,
+                    "cells": int(item.get("cells") or 0),
+                    "measured_mib": round(float(item.get("total_mib") or 0.0), 2),
+                    "layers": item.get("layers"),
+                    "type_k": item.get("type_k"),
+                    "type_v": item.get("type_v"),
+                    "projection_note": (
+                        "Kept within aggregate measured-context projection because this cache's "
+                        "cell count does not equal the measured sequence context."
+                    ),
+                }
+                for index, item in enumerate(kv_cache_allocations, start=1)
+            ]
 
     total_gpu_requirement_mib = (
         gpu_model_mib + measured_moe_cache_mib + target_kv_mib + other_gpu_mib
@@ -460,24 +559,77 @@ def estimate_optimal_parameters(
         if free_vram is not None and free_vram > 0 and total_gpu_requirement_mib is not None
         else None
     )
+    effective_type_k = sorted({item["type_k"] for item in kv_cache_allocations})
+    effective_type_v = sorted({item["type_v"] for item in kv_cache_allocations})
+    effective_type_k = [value for value in effective_type_k if value]
+    effective_type_v = [value for value in effective_type_v if value]
+    type_k_matches = (
+        effective_type_k == [current_type_k.lower()]
+        if effective_type_k else None
+    )
+    type_v_matches = (
+        effective_type_v == [current_type_v.lower()]
+        if effective_type_v else None
+    )
+    if len(effective_type_k) == 1:
+        profile_identity_settings["effective_type_k"] = effective_type_k
+        # When the runtime reports one effective type, use it as the canonical
+        # profile setting. This keeps calibration reusable after Apply suggestion
+        # changes the requested setting to the observed runtime behavior.
+        profile_identity_settings["type_k"] = effective_type_k[0]
+    if len(effective_type_v) == 1:
+        profile_identity_settings["effective_type_v"] = effective_type_v
+        profile_identity_settings["type_v"] = effective_type_v[0]
+    # When llama.cpp reports one unambiguous effective cache type that differs
+    # from the requested value, carry that observed value into the suggested
+    # editable settings. The user can still override it before reloading.
+    if len(effective_type_k) == 1:
+        recommendation_settings["type_k"] = effective_type_k[0]
+    if len(effective_type_v) == 1:
+        recommendation_settings["type_v"] = effective_type_v[0]
+    load_succeeded = bool(settings.get("load_succeeded", True))
     report: dict[str, Any] = {
         "model_path": os.fspath(model_path) if model_path is not None else None,
+        "load_succeeded": load_succeeded,
         "model": {
             "architecture": architecture,
+            "file_fingerprint": (
+                str(settings.get("model_fingerprint")).lower()
+                if len(str(settings.get("model_fingerprint") or "")) == 64
+                and all(char in "0123456789abcdef" for char in str(settings.get("model_fingerprint")).lower())
+                else None
+            ),
+            "file_size_bytes": (
+                int(settings["model_file_size"])
+                if settings.get("model_file_size") is not None else None
+            ),
             "model_type": "moe" if has_moe is True else "dense" if has_moe is False else "unknown",
             "model_parameter_label": model_params,
             "block_count": block_count,
             "moe_layer_count": (
-                block_count if architecture_lower == "qwen35moe" else None
+                gguf_info.get("moe_layer_count")
+                if gguf_info.get("moe_layer_count") is not None
+                else block_count if architecture_lower == "qwen35moe" else None
             ),
             "moe_layer_count_source": (
-                "GGUF block_count (verified for qwen35moe)"
-                if architecture_lower == "qwen35moe" and block_count is not None
-                else None
+                gguf_info.get("moe_layer_count_source")
+                or ("GGUF block_count (verified for qwen35moe)"
+                    if architecture_lower == "qwen35moe" and block_count is not None else None)
             ),
             "expert_count": expert_count,
             "expert_used_count": expert_used,
             "training_context_length": training_context_limit,
+            "quantization": gguf_info.get("quantization"),
+            "is_hybrid": bool(gguf_info.get("is_hybrid", False)),
+            "mtp_detected": bool(gguf_info.get("mtp_detected", False)),
+            "recurrent_layer_count": gguf_info.get("recurrent_layer_count"),
+            "full_attention_layer_count": gguf_info.get("full_attention_layer_count"),
+            "full_attention_interval": gguf_info.get("full_attention_interval"),
+            "attention_head_count": gguf_info.get("attention_head_count"),
+            "attention_head_count_kv": gguf_info.get("attention_head_count_kv"),
+            "embedding_length": gguf_info.get("embedding_length"),
+            "expert_ffn_length": gguf_info.get("expert_ffn_length"),
+            "ssm_metadata": gguf_info.get("ssm_metadata", {}),
         },
         "hardware": {
             "gpu_name": device_name,
@@ -499,6 +651,9 @@ def estimate_optimal_parameters(
             "kv_cache_type_k": sorted({item["type_k"] for item in kv_cache_allocations}) if kv_cache_allocations else [],
             "kv_cache_type_v": sorted({item["type_v"] for item in kv_cache_allocations}) if kv_cache_allocations else [],
             "kv_cache_at_fixed_context_mib": round(target_kv_mib, 2) if target_kv_mib is not None else None,
+            "kv_cache_mib_per_token": round(kv_per_token, 10) if kv_per_token is not None else None,
+            "kv_projection_method": kv_projection_method,
+            "kv_projection_details": kv_projection_details,
             "other_gpu_buffers_mib": round(other_gpu_mib, 2),
             "required_gpu_mib": round(total_gpu_requirement_mib, 2) if total_gpu_requirement_mib is not None else None,
             "safety_margin_mib": float(VRAM_SAFETY_MARGIN_MIB),
@@ -525,9 +680,18 @@ def estimate_optimal_parameters(
             ],
         },
         "current_settings": _recommended_settings_payload(
-            recommendation_settings,
+            settings,
             total_vram_mib=total_vram,
         ),
+        "kv_cache_setting_validation": {
+            "requested_type_k": current_type_k,
+            "actual_type_k": effective_type_k,
+            "type_k_matches": type_k_matches,
+            "requested_type_v": current_type_v,
+            "actual_type_v": effective_type_v,
+            "type_v_matches": type_v_matches,
+            "has_mixed_cache_types": len(effective_type_k) > 1 or len(effective_type_v) > 1,
+        },
         "recommended_settings": None,
         "recommendation_available": False,
         "recommendation_status": "incomplete",
@@ -586,6 +750,7 @@ def estimate_optimal_parameters(
     print(f"Fixed configured context: {current_n_ctx:,} tokens")
     if target_kv_mib is not None:
         print(f"Estimated KV cache at fixed context: {target_kv_mib:,.2f} MiB")
+        print(f"KV projection method: {kv_projection_method}")
     print(
         "Other GPU buffers: "
         f"rotation {rotation_mib:,.2f} + recurrent/RS {recurrent_mib:,.2f} + "
@@ -598,6 +763,21 @@ def estimate_optimal_parameters(
         f"CPU_MOE (force all MoE layers to CPU)={current_cpu_moe}, "
         f"N_CPU_MOE (partial offload count)={current_n_cpu_moe}"
     )
+
+    if not load_succeeded:
+        reason = (
+            "The llama.cpp initialization attempt did not complete successfully. "
+            "Its partial allocations are shown for diagnostics but are not used to "
+            "calibrate or recommend the next configuration. Correct the load error "
+            "or choose parameters manually, then load again."
+        )
+        report["recommendation_status"] = "load_failed"
+        report["recommendation_reason"] = reason
+        print("\n[RECOMMENDATION]")
+        print(reason)
+        print("No runtime profile was updated from this unsuccessful load.")
+        print("=" * 76)
+        return report
 
     required_fields = {
         "total VRAM": total_vram,
@@ -616,6 +796,9 @@ def estimate_optimal_parameters(
     current_sample = {
         "n_cpu_moe": int(current_n_cpu_moe),
         "n_gpu_layers": int(current_n_gpu_layers),
+        "context": int(current_n_ctx),
+        "measured_context": int(measured_context) if measured_context is not None else None,
+        "load_succeeded": load_succeeded,
         "cpu_moe": bool(current_cpu_moe),
         "gpu_model_mib": round(gpu_model_mib, 2),
         "host_experts_mib": round(host_experts_mib, 2),
@@ -629,6 +812,12 @@ def estimate_optimal_parameters(
         "total_vram_mib": round(total_vram, 2),
         "moe_cache_size": int(current_moe_cache_size),
         "moe_cache_cpu_share": float(current_moe_cache_cpu_share),
+        "kv_mib_per_token": round(kv_per_token, 10) if kv_per_token is not None else None,
+        "kv_projection_method": kv_projection_method,
+        "kv_cache_allocations": [
+            {key: value for key, value in item.items() if key != "source_line"}
+            for item in kv_cache_allocations
+        ],
     }
     current_required_mib = _gpu_requirement(current_sample)
     current_physical_headroom = total_vram - current_required_mib - VRAM_SAFETY_MARGIN_MIB

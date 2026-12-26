@@ -9,7 +9,7 @@ import time
 from typing import Any
 from ..knowledge_common import (
     DEFAULT_CHUNK_SIZE, DEFAULT_OVERLAP, KnowledgeJobCancelled,
-    _normalise_parser_config, _sha256_file_cancellable,
+    _count_chunks, _normalise_parser_config, _sha256_file_cancellable,
 )
 
 class IngestionPipelineMixin:
@@ -286,16 +286,14 @@ class IngestionPipelineMixin:
                                         raise ValueError(
                                             f"Invalid saved chunk settings: {profile_size}/{profile_overlap}."
                                         )
-                                    step = profile_size - profile_overlap
-                                    profile_chunks = (len(text) + step - 1) // step
+                                    profile_chunks = _count_chunks(text, profile_size, profile_overlap)
                                     profiles.append({
                                         "chunk_size": profile_size,
                                         "chunk_overlap": profile_overlap,
                                         "chunk_count": profile_chunks,
                                     })
                             else:
-                                step = chunk_size - chunk_overlap
-                                file_chunks = (len(text) + step - 1) // step
+                                file_chunks = _count_chunks(text, chunk_size, chunk_overlap)
                                 profiles = [{
                                     "chunk_size": chunk_size,
                                     "chunk_overlap": chunk_overlap,

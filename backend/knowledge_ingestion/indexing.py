@@ -12,7 +12,7 @@ import uuid
 from typing import Any
 from ..knowledge_common import (
     CHUNKER_VERSION, DEFAULT_CHUNK_SIZE, DEFAULT_OVERLAP,
-    KnowledgeJobCancelled, _iter_chunks, _sha256_file_cancellable,
+    KnowledgeJobCancelled, _count_chunks, _iter_chunks, _sha256_file_cancellable,
 )
 
 LOGGER = logging.getLogger(__name__)
@@ -30,7 +30,7 @@ class IngestionIndexingMixin:
         text = self._validate_indexing_input(
             text_path, source_path, cancel_event, chunk_size, chunk_overlap
         )
-        chunker_version = f"char-window-{chunk_size}-overlap-{chunk_overlap}-v1"
+        chunker_version = f"sentence-window-{chunk_size}-word-overlap-{chunk_overlap}-v2"
         file_hash = _sha256_file_cancellable(text_path, cancel_event)
         source_hash_path = source_path if source_type == "pdf" else text_path
         source_hash = _sha256_file_cancellable(source_hash_path, cancel_event)
@@ -143,12 +143,8 @@ class IngestionIndexingMixin:
                 position = bisect_right(marker_positions, offset) - 1
                 return page_markers[max(0, position)][1]
 
-            # Match the original add-on: sequential embedder.embed("Document: " + chunk)
-            # calls, 1,500-character chunks, 150-character overlap, then batched
-            # LanceDB writes. The original database used a 1,024-row write buffer.
-            source_length = len(text)
-            chunk_step = chunk_size - chunk_overlap
-            total_chunks = ((max(0, source_length - 1) // chunk_step) + 1) if source_length else 0
+            # Embed chunks sequentially, then write vectors to LanceDB in bounded batches.
+            total_chunks = _count_chunks(text, chunk_size, chunk_overlap)
             started = time.perf_counter()
             embedding_seconds = 0.0
             write_seconds = 0.0

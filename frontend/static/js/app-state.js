@@ -409,8 +409,9 @@ if (window.marked) {
 
 
 /**
- * Persistent warning/error log. Routine status updates are intentionally ignored.
- * Only the five most recent warnings and errors remain visible and persisted.
+ * Persistent diagnostic log. Routine status updates are ignored; selected context guidance
+ * can be stored with neutral informational severity alongside warnings and errors.
+ * Only the five most recent entries remain visible and persisted.
  */
 const APP_LOG_STORAGE_KEY = 'invenlens-activity-log-v1';
 const APP_LOG_MAX_ENTRIES = 5;
@@ -428,7 +429,7 @@ function renderAppLog() {
   appLogLines.replaceChildren();
   appLogEntries.forEach((entry, index) => {
     const row = document.createElement('div');
-    row.className = `app-log-entry${entry.severity === 'error' ? ' is-error' : ' is-warning'}`;
+    row.className = `app-log-entry is-${entry.severity}`;
     row.title = entry.message;
     const time = document.createElement('span');
     time.className = 'app-log-time';
@@ -461,13 +462,23 @@ function isLegacyPlagiarismRetrievalInfo(message) {
 }
 
 /**
+ * Recognizes context-capacity failures that should be shown as neutral guidance.
+ * @param {*} message - Backend or frontend message to inspect.
+ * @returns {boolean} True when the message describes an exhausted context budget.
+ */
+function isContextLimitInfoMessage(message) {
+  const text = String(message || '');
+  return /CHAT_ATTACHMENT_CONTEXT_OVERFLOW|context_length_exceeded|no output space remains|\b(prompt|input)\b.{0,100}\btoo long\b|\b(context|context window|context size|context limit)\b.{0,100}\b(exceed(?:ed|s)?|full|overflow|limit|no room)\b/i.test(text);
+}
+
+/**
  * Classifies a status message as an error, warning, or routine information.
  * @param {string} message - Normalized status message.
  * @returns {'error'|'warning'|null} Severity, or null for routine status output.
  */
 function classifyAppLogSeverity(message) {
   const text = String(message || '');
-  if (isLegacyPlagiarismRetrievalInfo(text)) return null;
+  if (isLegacyPlagiarismRetrievalInfo(text) || isContextLimitInfoMessage(text)) return null;
   if (/\b(error|exception|traceback|fatal|failed|failure|could not|cannot|unable to|unhandled|invalid|timed? out|not ready)\b/i.test(text)) {
     return 'error';
   }
@@ -478,17 +489,23 @@ function classifyAppLogSeverity(message) {
 }
 
 /**
- * Appends and persists one warning or error; routine status text is discarded.
+ * Appends and persists one diagnostic or explicitly informational entry.
  * @param {string} source - UI subsystem that emitted the event.
  * @param {*} value - Status or error value to retain.
  * @param {boolean} [isError=false] - Whether the event is explicitly an error.
+ * @param {'info'|'warning'|'error'|null} [severityOverride=null] - Explicit display severity.
  * @returns {void}
  */
-function appendAppLog(source, value, isError = false) {
+function appendAppLog(source, value, isError = false, severityOverride = null) {
   const message = String(value ?? '').trim();
   if (!message || !appLogLines) return;
 
-  const severity = isError ? 'error' : classifyAppLogSeverity(message);
+  const allowedSeverities = ['info', 'warning', 'error'];
+  const severity = isError
+    ? 'error'
+    : (allowedSeverities.includes(severityOverride)
+      ? severityOverride
+      : classifyAppLogSeverity(message));
   if (!severity) return;
 
   const entry = {
@@ -540,8 +557,10 @@ try {
         && item.source !== 'KNOWLEDGE DETAIL'
         && !isLegacyPlagiarismRetrievalInfo(item.message))
       .map(item => {
-        const severity = item.error ? 'error' : (item.severity || classifyAppLogSeverity(item.message));
-        return severity === 'error' || severity === 'warning'
+        const severity = item.error ? 'error'
+          : (['info', 'warning', 'error'].includes(item.severity)
+            ? item.severity : classifyAppLogSeverity(item.message));
+        return ['info', 'warning', 'error'].includes(severity)
           ? {...item, severity, error: severity === 'error'}
           : null;
       })

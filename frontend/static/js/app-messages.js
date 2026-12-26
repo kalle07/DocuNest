@@ -836,7 +836,27 @@ function showMessageSources(message) {
     copyButton.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="9" y="9" width="11" height="11" rx="2"></rect><path d="M15 5V4a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h1"></path></svg>';
     const right = document.createElement('div');
     right.className = 'source-card-header-right';
-    right.append(meta, copyButton);
+    right.append(meta);
+    const documentId = String(source.document_id || '').trim();
+    const pageNumber = Number(source.page_start);
+    const sourceNames = [source.source, source.source_path, source.filename, source.original_pdf_path]
+      .map(value => String(value || '').trim())
+      .filter(Boolean);
+    const sourceName = sourceNames[0] || 'document.pdf';
+    const isPdfSource = String(source.source_type || '').trim().toLowerCase() === 'pdf'
+      || sourceNames.some(value => value.toLowerCase().endsWith('.pdf'));
+    if (documentId && Number.isInteger(pageNumber) && pageNumber > 0 && isPdfSource) {
+      const openPdfLink = document.createElement('a');
+      openPdfLink.className = 'source-open-pdf-button';
+      openPdfLink.href = `/api/knowledge/documents/${encodeURIComponent(documentId)}/open#page=${pageNumber}`;
+      openPdfLink.target = '_blank';
+      openPdfLink.rel = 'noopener noreferrer';
+      openPdfLink.textContent = 'Open PDF';
+      openPdfLink.title = `Open ${sourceName} at page ${pageNumber} in a new tab`;
+      openPdfLink.setAttribute('aria-label', `Open ${sourceName} at page ${pageNumber} in a new tab`);
+      right.appendChild(openPdfLink);
+    }
+    right.appendChild(copyButton);
     header.append(titleWrap, right);
 
     const mergedWith = Array.isArray(source.merged_with)

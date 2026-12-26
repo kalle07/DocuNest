@@ -66,6 +66,9 @@ for (const knowledgeTreeTarget of knowledgeTreeTargets) {
 
     const button = event.target.closest('[data-knowledge-action]');
     if (!button) return;
+    // Defensive guard: even a stale or manually injected sidebar control must
+    // not be able to trigger document removal outside Library Management.
+    if (button.dataset.knowledgeAction === 'delete-document' && !isManagerTree) return;
     const topicId = button.dataset.topicId;
     const action = button.dataset.knowledgeAction;
     const libraryId = isManagerTree ? knowledgeManagerLibraryId : knowledgeChatState?.library_id;

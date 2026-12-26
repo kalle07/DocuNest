@@ -1,5 +1,5 @@
 #ifndef AppVersion
-  #define AppVersion "1.0.0"
+  #define AppVersion "1.0.1"
 #endif
 
 #define AppName "InvenLens"
@@ -25,8 +25,8 @@ SolidCompression=yes
 WizardStyle=modern
 SetupIconFile=..\frontend\static\icons\invenlens.ico
 WizardSmallImageFile=..\frontend\static\icons\invenlens-installer-55.bmp
-ArchitecturesAllowed=x64
-ArchitecturesInstallIn64BitMode=x64
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
 CloseApplications=yes
 CloseApplicationsFilter=InvenLens.exe
 RestartApplications=no

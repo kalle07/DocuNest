@@ -8,8 +8,11 @@
 'use strict';
 
 const CHAT_OPERATION_SCOPE = 'chat-generation';
+const LOW_CONTEXT_NOTICE_THRESHOLD = 256;
 
 let appToastTimeoutId = null;
+let contextNoticeChatId = null;
+let lowContextNoticeActive = false;
 
 /** Show a brief, accessible application notice without replacing chat status. */
 function showAppToast(message, durationMs = 5200, variant = 'info') {
@@ -83,6 +86,7 @@ function formatTokenCount(value) {
 function updateTokenStats({speed, used, left, contextSize, isEstimate = true}) {
   const estimatePrefix = isEstimate ? '~' : '';
   const safeContextSize = Math.max(0, Number(contextSize) || 0);
+  const hasContextLeft = left !== null && left !== undefined && Number.isFinite(Number(left));
   const safeLeft = Math.min(
     safeContextSize,
     Math.max(0, Number(left) || 0)
@@ -97,6 +101,34 @@ function updateTokenStats({speed, used, left, contextSize, isEstimate = true}) {
   usedStatElement.textContent =
     `Used: ${estimatePrefix}${formatTokenCount(used)} / ` +
     `${formatTokenCount(safeContextSize)} tokens (${percentLeft}% left)`;
+
+  if (hasContextLeft) updateLowContextNotice(safeLeft, safeContextSize);
+}
+
+/**
+ * Adds one neutral information entry when a chat falls below the remaining-context threshold.
+ * @param {number} contextLeft - Remaining tokens in the active chat context.
+ * @param {number} contextSize - Active model context size.
+ * @returns {void}
+ */
+function updateLowContextNotice(contextLeft, contextSize) {
+  if (!sessionId || contextSize <= 0) return;
+  if (contextNoticeChatId !== sessionId) {
+    contextNoticeChatId = sessionId;
+    lowContextNoticeActive = false;
+  }
+  if (contextLeft >= LOW_CONTEXT_NOTICE_THRESHOLD) {
+    lowContextNoticeActive = false;
+    return;
+  }
+  if (lowContextNoticeActive) return;
+  lowContextNoticeActive = true;
+  appendAppLog(
+    'CHAT',
+    `Context is almost full (${formatTokenCount(contextLeft)} tokens remain). Increase the model context or start a new chat to continue.`,
+    false,
+    'info',
+  );
 }
 
 /**
@@ -647,6 +679,15 @@ async function submitChatMessage(messageText, knowledgeQueries) {
     } else {
       outcome = 'failed';
       operationMessage = error?.message || String(error);
+      if (typeof isContextLimitInfoMessage === 'function'
+          && isContextLimitInfoMessage(operationMessage)) {
+        appendAppLog(
+          'CHAT',
+          'The model context limit has been reached. Increase the model context or start a new chat, then resend your message.',
+          false,
+          'info',
+        );
+      }
       if (targetChatId === sessionId) {
         assistantMessage.row.remove();
         userMessage.row.remove();

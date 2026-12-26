@@ -193,7 +193,9 @@ function populateModelSetup(modelInfo, {showPanel = true} = {}) {
     `Runtime buffer: ${Number(firstGuess.runtime_buffer_mib ?? 1536).toLocaleString()} MiB`,
     `Estimated total requirement: ${firstGuess.estimated_total_requirement_mib !== undefined ? `${Number(firstGuess.estimated_total_requirement_mib).toLocaleString()} MiB` : 'unknown'}`,
     `Safety reserve: ${Number(firstGuess.safety_margin_mib ?? 512).toLocaleString()} MiB`,
-    `Assumed VRAM: ${firstGuess.assumed_vram_gib ?? 16} GiB`,
+    firstGuess.vram_budget_source === 'live_free_vram'
+      ? `Free VRAM at inspection: ${(Number(firstGuess.detected_free_vram_mib) / 1024).toFixed(2)} GiB across ${firstGuess.vram_probe_gpu_count || 'detected'} GPU(s) (${(firstGuess.vram_probe_sources || []).join(' + ')}); estimate budget: ${firstGuess.assumed_vram_gib} GiB`
+      : `VRAM fallback budget: ${firstGuess.assumed_vram_gib ?? 16} GiB`,
     `First GPU-layer setting: ${firstGuess.suggested_n_gpu_layers ?? 'unknown'}`,
     ...(modelInfo.is_moe ? [
       `All MoE experts fit estimate: ${firstGuess.all_file_weights_may_fit ? 'yes — keep all experts on GPU' : 'no — partial CPU expert offload suggested'}`,
@@ -406,6 +408,7 @@ function renderModelLoadReport(report) {
   const suggested = report.recommended_settings;
   if (recommendationAvailable && suggested) {
     const recommendationDetails = report.recommendation_details || {};
+    const feedback = report.optimization_feedback || {};
     const contextLabel = report.recommendation_status === 'max_context_estimate'
       ? ' (estimated VRAM-safe value within n_ctx_train)'
       : report.recommendation_status === 'reduce_context'
@@ -425,6 +428,22 @@ function renderModelLoadReport(report) {
       `MTP_DRAFT_N_MAX: ${suggested.mtp_draft_n_max ?? 0}`,
       `MTP_DRAFT_P_MIN: ${suggested.mtp_draft_p_min ?? 0}`
     ];
+    if (feedback.next_load_number) {
+      const completedLoads = Number(feedback.successful_runtime_loads || 0);
+      suggestedLines.push(
+        `Optimization pass: next load #${Number(feedback.next_load_number)}; `
+        + `${completedLoads} successful runtime load(s) recorded in this model profile`
+      );
+    }
+    const kvValidation = report.kv_cache_setting_validation || {};
+    if (kvValidation.type_k_matches === false || kvValidation.type_v_matches === false) {
+      suggestedLines.push(
+        `Runtime cache type differs from request: K ${kvValidation.requested_type_k} → ${(kvValidation.actual_type_k || []).join(' / ') || '?'}, `
+        + `V ${kvValidation.requested_type_v} → ${(kvValidation.actual_type_v || []).join(' / ') || '?'}`
+      );
+    } else if (kvValidation.has_mixed_cache_types) {
+      suggestedLines.push('Multiple actual K/V cache types were detected; no single global type can represent every cache allocation.');
+    }
     if (['max_context_estimate', 'reduce_context'].includes(report.recommendation_status)) {
       const details = recommendationDetails;
       suggestedLines.push(
@@ -450,30 +469,46 @@ function renderModelLoadReport(report) {
 function applyRecommendedSettings() {
   const recommendation = latestModelLoadReport?.recommended_settings;
   if (!recommendation) return;
-  document.getElementById('setting-vram-gib').value = recommendation.gpu_vram_gib ?? 16;
-  document.getElementById('setting-n-ctx').value = String(recommendation.n_ctx);
-  document.getElementById('setting-n-gpu-layers').value = recommendation.n_gpu_layers ?? -1;
-  document.getElementById('setting-type-k').value = recommendation.type_k || 'q8_0';
-  document.getElementById('setting-type-v').value = recommendation.type_v || 'q8_0';
-  document.getElementById('setting-kv-unified').checked = recommendation.kv_unified !== false;
-  document.getElementById('setting-offload-kqv').checked = recommendation.offload_kqv !== false;
-  cpuMoeToggle.checked = Boolean(recommendation.cpu_moe && selectedModelInfo?.is_moe);
-  document.getElementById('setting-n-cpu-moe').value = recommendation.n_cpu_moe ?? 0;
-  document.getElementById('setting-moe-cache-size').value = recommendation.moe_cache_size_gib ?? 0;
-  document.getElementById('setting-moe-cache-share').value = recommendation.moe_cache_cpu_share ?? 0;
-  mtpToggle.checked = Boolean(recommendation.enable_speculative_mtp);
-  document.getElementById('setting-mtp-n-max').value = recommendation.mtp_draft_n_max ?? 0;
-  document.getElementById('setting-mtp-p-min').value = recommendation.mtp_draft_p_min ?? 0;
+  const setRecommendedValue = (id, key, transform = String) => {
+    if (!Object.prototype.hasOwnProperty.call(recommendation, key)
+        || recommendation[key] === null || recommendation[key] === undefined) return;
+    document.getElementById(id).value = transform(recommendation[key]);
+  };
+  const setRecommendedChecked = (element, key) => {
+    if (Object.prototype.hasOwnProperty.call(recommendation, key)
+        && typeof recommendation[key] === 'boolean') {
+      element.checked = recommendation[key];
+    }
+  };
+
+  // Suggestions only prefill fields the optimizer actually calculated.
+  // Missing values leave the user's current manual selections untouched.
+  setRecommendedValue('setting-vram-gib', 'gpu_vram_gib');
+  setRecommendedValue('setting-n-ctx', 'n_ctx');
+  setRecommendedValue('setting-n-gpu-layers', 'n_gpu_layers');
+  setRecommendedValue('setting-type-k', 'type_k');
+  setRecommendedValue('setting-type-v', 'type_v');
+  setRecommendedChecked(document.getElementById('setting-kv-unified'), 'kv_unified');
+  setRecommendedChecked(document.getElementById('setting-offload-kqv'), 'offload_kqv');
+  if (selectedModelInfo?.is_moe) setRecommendedChecked(cpuMoeToggle, 'cpu_moe');
+  setRecommendedValue('setting-n-cpu-moe', 'n_cpu_moe');
+  setRecommendedValue('setting-moe-cache-size', 'moe_cache_size_gib');
+  setRecommendedValue('setting-moe-cache-share', 'moe_cache_cpu_share');
+  setRecommendedChecked(mtpToggle, 'enable_speculative_mtp');
+  setRecommendedValue('setting-mtp-n-max', 'mtp_draft_n_max');
+  setRecommendedValue('setting-mtp-p-min', 'mtp_draft_p_min');
   syncMoeSettings();
   syncMtpSettings();
   const recommendationStatus = latestModelLoadReport?.recommendation_status;
   const optimizedMoe = recommendationStatus === 'conservative_moe_optimization';
-  const contextEstimate = recommendationStatus === 'max_context_estimate';
+  const contextEstimate = ['max_context_estimate', 'reduce_context'].includes(recommendationStatus);
+  const nextLoadNumber = Number(latestModelLoadReport?.optimization_feedback?.next_load_number || 0);
+  const nextLoadLabel = nextLoadNumber ? `Load #${nextLoadNumber} suggestion` : 'Suggestion';
   runtimeElement.textContent = optimizedMoe
-    ? 'Second-load MoE settings applied. The current model remains running; press RELOAD MODEL to load it again with the new N_CPU_MOE.'
+    ? `${nextLoadLabel} for MoE copied to editable fields. You can change any value; nothing loads until you press RELOAD MODEL.`
     : contextEstimate
-      ? 'Estimated higher context applied. The current model remains running; press RELOAD MODEL to test the suggested context.'
-      : 'All suggested values applied to the setup panel. Review them, then reload the model.';
+      ? `${nextLoadLabel} for context copied to editable fields. You can change any value; nothing loads until you press RELOAD MODEL.`
+      : `${nextLoadLabel} copied to editable setup fields. You can change any value; nothing loads until you press RELOAD MODEL.`;
 }
 
 /**
@@ -506,7 +541,7 @@ function collectModelSettings() {
   const cpuMoe = Boolean(cpuMoeToggle.checked && isMoeModel);
   const useMtp = Boolean(mtpToggle.checked);
   return {
-    gpu_vram_gib: readNumber('setting-vram-gib', 'Available VRAM', {min: 0.1, max: 128}),
+    gpu_vram_gib: readNumber('setting-vram-gib', 'Available VRAM', {min: 0.01, max: 128}),
     n_ctx: readNumber('setting-n-ctx', 'Context size', {integer: true, min: 256, max: Number(selectedModelInfo?.training_context_length)}),
     n_gpu_layers: readNumber('setting-n-gpu-layers', 'GPU layers', {integer: true, min: -1, max: 4096}),
     type_k: document.getElementById('setting-type-k').value,

@@ -140,6 +140,15 @@ function renderChatAttachment() {
       await updateChatAttachmentMode(targetMode);
     } catch (error) {
       runtimeElement.textContent = error.message || String(error);
+      if (targetMode === 'pinned' && typeof isContextLimitInfoMessage === 'function'
+          && isContextLimitInfoMessage(error?.message || error)) {
+        appendAppLog(
+          'CHAT',
+          'The document no longer fits in the remaining model context. Increase the model context, use temporary embedding, or start a new chat.',
+          false,
+          'info',
+        );
+      }
       if (targetMode === 'pinned') {
         const budget = await getChatAttachmentContextBudget().catch(() => ({}));
         showChatAttachmentDecision(currentChatAttachment, {
@@ -271,6 +280,12 @@ async function uploadChatAttachment(file) {
   refreshKnowledgeAttachmentIndicators();
   const decision = payload.decision || {};
   if (!decision.fits) {
+    appendAppLog(
+      'CHAT',
+      'The attachment does not fit in the remaining model context. Increase the model context, use temporary embedding, or start a new chat.',
+      false,
+      'info',
+    );
     showChatAttachmentDecision(currentChatAttachment, decision);
     runtimeElement.textContent = 'Document parsed and held temporarily. Choose how to use it.';
   } else {
@@ -344,6 +359,15 @@ async function attachKnowledgeDocumentToChat(documentId, filename) {
       await updateChatAttachmentMode('pinned');
     } catch (error) {
       runtimeElement.textContent = error.message || String(error);
+      if (typeof isContextLimitInfoMessage === 'function'
+          && isContextLimitInfoMessage(error?.message || error)) {
+        appendAppLog(
+          'CHAT',
+          'The model context limit has been reached while pinning this document. Increase the model context, use temporary embedding, or start a new chat.',
+          false,
+          'info',
+        );
+      }
       const budget = await getChatAttachmentContextBudget().catch(() => ({}));
       showChatAttachmentDecision(activeAttachment, {
         available_context_tokens: budget.context_left,
@@ -375,6 +399,12 @@ async function attachKnowledgeDocumentToChat(documentId, filename) {
   refreshKnowledgeAttachmentIndicators();
   const decision = payload.decision || {};
   if (!decision.fits) {
+    appendAppLog(
+      'CHAT',
+      'The Knowledge document does not fit in the remaining model context. Increase the model context, use temporary embedding, or start a new chat.',
+      false,
+      'info',
+    );
     showChatAttachmentDecision(currentChatAttachment, decision);
     runtimeElement.textContent = `${filename} is too large for the remaining context. Choose context expansion or temporary embedding.`;
   } else {
@@ -427,6 +457,15 @@ function handleChatAttachmentDrop(event) {
   }
   uploadChatAttachment(files[0]).catch(error => {
     runtimeElement.textContent = error.message || String(error);
+    if (typeof isContextLimitInfoMessage === 'function'
+        && isContextLimitInfoMessage(error?.message || error)) {
+      appendAppLog(
+        'CHAT',
+        'The attachment exceeds the remaining model context. Increase the model context, use temporary embedding, or start a new chat.',
+        false,
+        'info',
+      );
+    }
   });
 }
 

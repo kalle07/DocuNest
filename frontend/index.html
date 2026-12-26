@@ -10,7 +10,7 @@
   <link rel="icon" type="image/png" sizes="48x48" href="/static/icons/invenlens-48.png?v=2">
   <link rel="apple-touch-icon" sizes="180x180" href="/static/icons/invenlens-180.png?v=2">
   <link rel="manifest" href="/static/icons/site.webmanifest?v=2">
-  <link rel="stylesheet" href="/static/style.css?v=75">
+  <link rel="stylesheet" href="/static/style.css?v=76">
 
   <script>
     window.MathJax = {
@@ -34,18 +34,18 @@
   <!-- Ordered classic-script feature modules share the legacy app scope; bootstrap loads last. -->
   <script defer src="/static/js/app-operations.js?v=4"></script>
   <script defer src="/static/js/app-knowledge-library-sync.js?v=1"></script>
-  <script defer src="/static/js/app-state.js?v=11"></script>
+  <script defer src="/static/js/app-state.js?v=12"></script>
   <script defer src="/static/js/app-markdown.js?v=3"></script>
-  <script defer src="/static/js/app-messages.js?v=11"></script>
+  <script defer src="/static/js/app-messages.js?v=12"></script>
   <script defer src="/static/js/app-library.js?v=4"></script>
-  <script defer src="/static/js/app-chat.js?v=10"></script>
-  <script defer src="/static/js/app-knowledge-tree.js?v=16"></script>
+  <script defer src="/static/js/app-chat.js?v=11"></script>
+  <script defer src="/static/js/app-knowledge-tree.js?v=17"></script>
   <script defer src="/static/js/app-knowledge-ingestion.js?v=19"></script>
   <script defer src="/static/js/app-knowledge-registry.js?v=3"></script>
-  <script defer src="/static/js/app-knowledge-events.js?v=4"></script>
-  <script defer src="/static/js/app-model.js?v=8"></script>
-  <script defer src="/static/js/app-chat-attachments.js?v=5"></script>
-  <script defer src="/static/js/app-bootstrap.js?v=5"></script>
+  <script defer src="/static/js/app-knowledge-events.js?v=5"></script>
+  <script defer src="/static/js/app-model.js?v=9"></script>
+  <script defer src="/static/js/app-chat-attachments.js?v=6"></script>
+  <script defer src="/static/js/app-bootstrap.js?v=6"></script>
 </head>
 <body>
   <div id="app-toast" class="app-toast" role="status" aria-live="polite" hidden></div>
@@ -660,14 +660,14 @@
           </dl>
             </section>
             <div class="setup-assumption">
-              Initial planning baseline: <strong>16 GiB VRAM</strong>. This is an editable estimate, not a detected GPU measurement.
+              Initial planning uses currently free VRAM from NVIDIA and/or AMD tools when available; otherwise it falls back to a 16 GiB estimate. The budget remains editable.
             </div>
 
         <section class="settings-group">
           <h3>GPU and context</h3>
           <label class="setting-field">
             <span>Available VRAM (GiB)</span>
-            <input id="setting-vram-gib" type="number" min="1" max="128" step="0.5" value="16">
+            <input id="setting-vram-gib" type="number" min="0.01" max="128" step="0.5" value="16">
           </label>
           <label class="setting-field">
             <span>Context size (tokens)</span>

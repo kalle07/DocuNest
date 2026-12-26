@@ -305,6 +305,7 @@ button { cursor: pointer; }
 .app-log-time { flex: 0 0 66px; color: #7f8ba0; }
 .app-log-source { flex: 0 0 75px; overflow: hidden; color: #9daadd; text-overflow: ellipsis; }
 .app-log-message { min-width: 0; overflow: hidden; color: #c3cad6; text-overflow: ellipsis; }
+.app-log-entry.is-info .app-log-message { color: #c3cad6; }
 .app-log-entry.is-error .app-log-message { color: #ff9a9f; }
 .app-log-entry.is-warning .app-log-message { color: #f0c674; }
 .app-log-clear:hover { color: var(--text); border-color: var(--accent); }

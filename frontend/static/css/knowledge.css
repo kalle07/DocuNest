@@ -193,6 +193,8 @@
 .source-copy-button { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; flex: 0 0 28px; border: 1px solid transparent; border-radius: 6px; background: transparent; color: var(--muted); cursor: pointer; }
 .source-copy-button:hover, .source-copy-button:focus-visible { color: var(--text); background: var(--panel-hover); border-color: var(--border); }
 .source-copy-button.is-copied { color: #8bd49b; }
+.source-open-pdf-button { display: inline-flex; align-items: center; justify-content: center; min-height: 28px; padding: 0 8px; border: 1px solid var(--border); border-radius: 6px; background: transparent; color: var(--muted); font-size: 10px; line-height: 1; text-decoration: none; white-space: nowrap; }
+.source-open-pdf-button:hover, .source-open-pdf-button:focus-visible { color: var(--text); background: var(--panel-hover); border-color: var(--border); }
 .source-card-merge-note { margin: -1px 0 8px; padding: 5px 8px; border-left: 2px solid var(--border); border-radius: 4px; background: var(--panel-hover); color: var(--muted); font-size: 10px; line-height: 1.4; overflow-wrap: anywhere; }
 .source-card-text { white-space: pre-wrap; overflow-wrap: anywhere; color: #c7ccd6; font-size: 11px; line-height: 1.6; }
 .message-action-sources { color: #a9c9ad; }

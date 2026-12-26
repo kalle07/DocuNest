@@ -2,7 +2,7 @@
  * Frontend stylesheet compatibility entry point.
  * The feature stylesheets are imported in the same order as the original monolithic file.
  */
-@import url("./css/theme-chat.css?v=15");
+@import url("./css/theme-chat.css?v=16");
 @import url("./css/sidebar-model.css?v=2");
-@import url("./css/knowledge.css?v=14");
+@import url("./css/knowledge.css?v=15");
 @import url("./css/dialogs.css?v=1");

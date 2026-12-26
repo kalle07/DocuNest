@@ -825,16 +825,20 @@ function appendKnowledgeDocumentRow(
       }
     }
 
-    const remove = document.createElement('button');
-    remove.type = 'button';
-    remove.textContent = '×';
-    remove.title = 'Remove file from this topic/library';
-    remove.setAttribute('aria-label', `Remove ${displayName}`);
-    remove.dataset.knowledgeAction = 'delete-document';
-    remove.dataset.documentId = docInfo.id;
-    remove.dataset.sourceTopicId = sourceTopicId || '';
-    remove.dataset.removeRootReference = docInfo.is_root_reference ? 'true' : 'false';
-    actions.appendChild(remove);
+    // Document removal belongs exclusively to Library Management. The chat
+    // sidebar remains a selection/navigation surface, not a deletion surface.
+    if (treeKey === 'manager') {
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.textContent = '×';
+      remove.title = 'Remove file from this topic/library';
+      remove.setAttribute('aria-label', `Remove ${displayName}`);
+      remove.dataset.knowledgeAction = 'delete-document';
+      remove.dataset.documentId = docInfo.id;
+      remove.dataset.sourceTopicId = sourceTopicId || '';
+      remove.dataset.removeRootReference = docInfo.is_root_reference ? 'true' : 'false';
+      actions.appendChild(remove);
+    }
   }
   row.append(check, typeIcon, name, status, actions);
   parent.appendChild(row);

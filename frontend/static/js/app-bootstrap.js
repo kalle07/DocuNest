@@ -85,7 +85,7 @@ async function initialize() {
         statusElement.textContent = status.requested_model_name || 'Loading model…';
         const phaseLabels = {
           waiting_for_gpu: 'Waiting for GPU resources',
-          unloading_previous_model: 'Closing the previous model',
+          unloading_previous_model: 'Loading model',
           validating_model: 'Validating GGUF settings',
           constructing_native_model: 'Initializing native llama.cpp model',
           closing_cancelled_model: 'Closing cancelled native model',

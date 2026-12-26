@@ -766,6 +766,11 @@ async function pollNativeImportInbox() {
   }
 }
 
+/**
+ * Schedules the next native file-import inbox poll.
+ *
+ * @param {number} delayMs - Delay before the next poll.
+ */
 function scheduleNativeImportInboxPoll(delayMs) {
   if (!nativeImportInboxPollingStarted) return;
   if (nativeImportInboxPollTimer !== null) {
